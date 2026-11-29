@@ -455,6 +455,27 @@ export function buildPoliteFallbackReply(store: LoadedStore): string {
   return `حياك الله في *${store.config.storeName}* ✨\nنواجه حالياً ضغطاً مؤقتاً في الخدمة الذكية، نعتذر منك جداً 🙏\nياليت تعيد إرسال استفسارك بعد لحظات، أو تتواصل مباشرة مع مستشار المبيعات لخدمتك فوراً على الرقم: ${store.config.humanHandoffPhone}`;
 }
 
+function decodeUrlsForModelPrompt<T>(value: T): T {
+  if (typeof value === "string" && /^https?:\/\//i.test(value)) {
+    try {
+      return decodeURI(value) as unknown as T;
+    } catch {
+      return value;
+    }
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => decodeUrlsForModelPrompt(item)) as unknown as T;
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = decodeUrlsForModelPrompt(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 function executeStoreTool(
   store: LoadedStore,
   name: string,
@@ -775,7 +796,7 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
           functionResponse: {
             ...(call.id ? { id: call.id } : {}),
             name: toolName,
-            response: result,
+            response: decodeUrlsForModelPrompt(result),
           },
         });
       }
