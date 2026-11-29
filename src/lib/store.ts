@@ -94,7 +94,8 @@ export function normalizeSearchText(input: string): string {
 }
 
 /**
- * Expands common Saudi jewelry Arabic/English synonyms so singular/plural queries match seamlessly.
+ * Expands common Saudi e-commerce Arabic/English synonyms (jewelry, abayas, jalabiyas, fashion)
+ * so singular/plural queries match seamlessly.
  */
 const SYNONYM_GROUPS: string[][] = [
   ["خاتم", "خواتم", "دبله", "دبل", "محبس", "ring", "rings"],
@@ -102,6 +103,12 @@ const SYNONYM_GROUPS: string[][] = [
   ["عقد", "عقود", "سلسال", "سلاسل", "سبحه", "قلاده", "تعليقه", "تشوكر", "necklace", "necklaces"],
   ["حلق", "حلقان", "اقراط", "قرط", "تركيه", "earring", "earrings"],
   ["طقم", "اطقم", "شبكه", "set", "sets"],
+  ["عبايه", "عبايات", "عبايا", "عباءه", "عباءات", "abaya", "abayas"],
+  ["جلابيه", "جلابيات", "مخور", "مخاوير", "jalabiya", "jalabiyas"],
+  ["شتويه", "شتوي", "شتاء", "شتويات"],
+  ["طرحه", "طرح", "شيله", "شيلات", "خمار", "خمارات", "veil", "scarf"],
+  ["نقاب", "نقابات", "niqab"],
+  ["فستان", "فساتين", "dress", "dresses"],
   ["21k", "21", "عيار 21"],
   ["18k", "18", "عيار 18"],
   ["24k", "24", "عيار 24"],
@@ -262,6 +269,7 @@ export function searchProducts(
             product.name,
             product.category,
             product.karat ?? "",
+            (product.sizes ?? []).join(" "),
             product.description,
           ].join(" ")
         );

@@ -19,6 +19,7 @@ interface WhatsAppSimulatorProps {
   storeName: string;
   greetingMessage: string;
   humanHandoffPhone: string;
+  reassuranceText?: string;
   catalogCount: number;
   quickPrompts: string[];
   showInspector?: boolean;
@@ -136,6 +137,7 @@ export default function WhatsAppSimulator({
   storeName,
   greetingMessage,
   humanHandoffPhone,
+  reassuranceText,
   catalogCount,
   quickPrompts,
   showInspector = false,
@@ -484,7 +486,8 @@ export default function WhatsAppSimulator({
             {/* Encryption-style reassurance pill */}
             <div className="flex justify-center">
               <div className="bg-[#fff5c4] text-slate-700 text-[11px] px-3 py-1 rounded-lg shadow-xs text-center max-w-xs">
-                🔒 جميع الأسعار والأوزان وحالة التوفر مرتبطة مباشرة بكتالوج المتجر الفعلي دون تخمين.
+                {reassuranceText ??
+                  "🔒 جميع الأسعار والأوزان وحالة التوفر مرتبطة مباشرة بكتالوج المتجر الفعلي دون تخمين."}
               </div>
             </div>
 

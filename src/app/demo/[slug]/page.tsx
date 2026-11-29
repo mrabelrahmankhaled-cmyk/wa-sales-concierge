@@ -151,7 +151,10 @@ export default async function DemoStorePage({
     resolvedSearch.debug === "true" ||
     resolvedSearch.inspector === "1";
   const apiKeyConfigured = isGeminiConfigured();
-  const quickPrompts = buildDynamicQuickPrompts(store);
+  const quickPrompts =
+    store.config.quickPromptOverrides && store.config.quickPromptOverrides.length > 0
+      ? store.config.quickPromptOverrides
+      : buildDynamicQuickPrompts(store);
 
   return (
     <WhatsAppSimulator
@@ -159,6 +162,7 @@ export default async function DemoStorePage({
       storeName={store.config.storeName}
       greetingMessage={store.config.greetingMessage}
       humanHandoffPhone={store.config.humanHandoffPhone}
+      reassuranceText={store.config.reassuranceText}
       catalogCount={store.catalog.length}
       quickPrompts={quickPrompts}
       showInspector={showInspector}

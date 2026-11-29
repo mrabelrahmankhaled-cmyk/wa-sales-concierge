@@ -458,10 +458,37 @@ export function parseProductPageHtml(html, pageUrl, index = 1) {
       "";
   }
 
+  // Extract Salla available/out-of-stock sizes from <salla-product-options> when present
+  const sizes = [];
+  const sallaOptAttr = $("salla-product-options").attr("options");
+  if (sallaOptAttr) {
+    try {
+      const parsedOpts = JSON.parse(sallaOptAttr);
+      let totalOptionItems = 0;
+      for (const group of parsedOpts) {
+        for (const det of group.details || []) {
+          const val = String(det.name || "").trim();
+          if (!val) continue;
+          totalOptionItems += 1;
+          if (!det.is_out) sizes.push(val);
+        }
+      }
+      if (totalOptionItems > 0 && sizes.length === 0) {
+        inStock = false;
+      }
+    } catch {
+      // Ignore malformed options attribute
+    }
+  }
+
   const code = extractProductCode({ sku, title: name, url: pageUrl, index });
   const combinedText = `${name} ${description}`;
   const karat = inferKarat(combinedText);
   const weightGrams = inferWeightGrams(combinedText);
+  const enrichedDescription =
+    sizes.length > 0 && !description.includes("المقاسات المتوفرة")
+      ? `${description} — المقاسات المتوفرة: (${sizes.join("، ")})`
+      : description;
 
   return {
     code,
@@ -469,10 +496,11 @@ export function parseProductPageHtml(html, pageUrl, index = 1) {
     category,
     ...(karat ? { karat } : {}),
     ...(weightGrams ? { weightGrams } : {}),
+    ...(sizes.length > 0 ? { sizes } : {}),
     price: price > 0 ? price : 0,
     inStock,
     url: pageUrl,
-    description,
+    description: enrichedDescription,
   };
 }
 

@@ -812,3 +812,43 @@ describe("5. Store Importer CLI (CSV, Sitemap XML & Schema.org JSON-LD Product P
     }
   });
 });
+
+describe("6. Darlena Tenant (Winter Jalabiyas, Cloche Abayas, <=199 SAR & Riyadh Delivery)", () => {
+  it("loads darlena store, includes all required product URLs, and matches winter jalabiyas & cloche abayas", () => {
+    const darlena = loadStore("darlena", { bypassCache: true });
+    assert.equal(darlena.config.slug, "darlena");
+    assert.equal(darlena.config.humanHandoffPhone, "+966597818555");
+    assert.ok(darlena.config.personaInstructions?.includes("أبشري"));
+
+    const urls = darlena.catalog.map((p) => p.url);
+    assert.ok(
+      urls.includes(
+        "https://darlena.com/%D8%AC%D9%84%D8%A7%D8%A8%D9%8A%D8%A9-%D8%B4%D8%AA%D9%88%D9%8A%D8%A9-%D8%B4%D8%A7%D9%85%D9%88%D8%A7%D9%87-%D9%85%D8%B9-%D9%83%D8%B4%D9%85%D9%8A%D8%B1%D9%8A-%D9%85%D8%B4%D8%AC%D8%B1/p1529656934"
+      ),
+      "Must contain p1529656934 winter jalabiya"
+    );
+    assert.ok(
+      urls.includes(
+        "https://darlena.com/%D8%AC%D9%84%D8%A7%D8%A8%D9%8A%D8%A9-%D8%B4%D8%AA%D9%88%D9%8A%D8%A9-%D8%B2%D9%8A%D8%AA%D9%8A-%D8%B4%D8%A7%D9%85%D9%88%D8%A7%D9%87-%D9%85%D8%B9-%D9%83%D8%B4%D9%85%D9%8A%D8%B1%D9%8A/p1389060371"
+      ),
+      "Must contain p1389060371 olive winter jalabiya"
+    );
+    assert.ok(
+      urls.includes(
+        "https://darlena.com/%D8%B9%D8%A8%D8%A7%D9%8A%D9%87-%D9%83%D9%84%D9%88%D8%B4-%D8%A8%D9%82%D8%B5%D9%87-%D8%B7%D9%88%D9%84%D9%8A%D9%87/p1093223916"
+      ),
+      "Must contain p1093223916 cloche abaya"
+    );
+
+    const winterRes = searchProducts(darlena, { query: "أبي جلابية شتوية", inStockOnly: true });
+    assert.ok((winterRes.products as Product[]).length >= 2);
+    assert.ok((winterRes.products as Product[])[0].name.includes("جلابية شتوية"));
+
+    const clocheRes = searchProducts(darlena, { query: "عباية كلوش", inStockOnly: true });
+    assert.ok((clocheRes.products as Product[]).some((p) => p.code === "7064"));
+
+    const shipPolicy = getStorePolicy(darlena, { topic: "shipping" });
+    assert.ok(String(shipPolicy.shippingPolicy).includes("الرياض"));
+    assert.ok(String(shipPolicy.shippingPolicy).includes("24 ساعة"));
+  });
+});
