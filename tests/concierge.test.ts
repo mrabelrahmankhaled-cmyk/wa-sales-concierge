@@ -22,6 +22,7 @@ import {
   MODEL_COOLDOWN_MS,
   resetModelCooldowns,
   runSalesAgent,
+  sanitizeCatalogUrlsInReply,
   SESSION_TTL_MS,
   type GenAIClientLike,
 } from "../src/lib/agent";
@@ -850,5 +851,14 @@ describe("6. Darlena Tenant (Winter Jalabiyas, Cloche Abayas, <=199 SAR & Riyadh
     const shipPolicy = getStorePolicy(darlena, { topic: "shipping" });
     assert.ok(String(shipPolicy.shippingPolicy).includes("الرياض"));
     assert.ok(String(shipPolicy.shippingPolicy).includes("24 ساعة"));
+
+    // Verify deterministic URL repair if LLM corrupts percent-encoded Arabic bytes
+    const corrupted =
+      "تفضلي الرابط: https://darlena.com/%D8%AC%D9%84%D8%A7%.هـ/p1529656934.";
+    const repaired = sanitizeCatalogUrlsInReply(corrupted, darlena);
+    assert.equal(
+      repaired,
+      "تفضلي الرابط: https://darlena.com/%D8%AC%D9%84%D8%A7%D8%A8%D9%8A%D8%A9-%D8%B4%D8%AA%D9%88%D9%8A%D8%A9-%D8%B4%D8%A7%D9%85%D9%88%D8%A7%D9%87-%D9%85%D8%B9-%D9%83%D8%B4%D9%85%D9%8A%D8%B1%D9%8A-%D9%85%D8%B4%D8%AC%D8%B1/p1529656934."
+    );
   });
 });

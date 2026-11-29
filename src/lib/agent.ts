@@ -527,6 +527,34 @@ function extractResponseText(response: GenerateContentResponseLike): string {
 }
 
 /**
+ * Deterministically repairs any Salla/Zid product URLs in the model's reply so long
+ * percent-encoded Arabic slugs are NEVER corrupted by a single mistyped hex token.
+ */
+export function sanitizeCatalogUrlsInReply(reply: string, store: LoadedStore): string {
+  if (!reply.includes("http")) return reply;
+
+  const bySallaId = new Map<string, string>();
+  for (const item of store.catalog) {
+    const m = item.url.match(/\/p(\d{5,})(?:[/?#]|$)/i);
+    if (m) {
+      bySallaId.set(m[1], item.url);
+    }
+  }
+
+  return reply.replace(/https?:\/\/[^\s<>")]+/g, (rawMatch) => {
+    const cleanCandidate = rawMatch.replace(/[،.,؛:!؟*)]+$/, "");
+    const trailing = rawMatch.slice(cleanCandidate.length);
+
+    const pidMatch = cleanCandidate.match(/\/p(\d{5,})(?:[/?#]|$)/i);
+    if (pidMatch && bySallaId.has(pidMatch[1])) {
+      return `${bySallaId.get(pidMatch[1])!}${trailing}`;
+    }
+
+    return rawMatch;
+  });
+}
+
+/**
  * Executes a single `generateContent` call bounded by a strict `AbortController` + `Promise.race` timeout.
  */
 async function invokeGenerateContentWithTimeout(params: {
@@ -773,7 +801,9 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
   if (!finalReply) {
     finalReply = handedOff
       ? `تم تحويل طلبك لمستشار المبيعات المختص في *${store.config.storeName}*، وسيتواصل معك قريباً. كما يمكنك التواصل مباشرة على ${store.config.humanHandoffPhone}.`
-      : `أهلاً بك في *${store.config.storeName}*! هل تود الاستفسار عن قطعة معينة أو تصفح تشكيلة الذهب المتوفرة لدينا؟`;
+      : `أهلاً بك في *${store.config.storeName}*! هل تود الاستفسار عن قطعة معينة أو تصفح التشكيلة المتوفرة لدينا؟`;
+  } else {
+    finalReply = sanitizeCatalogUrlsInReply(finalReply, store);
   }
 
   appendSessionTurn(

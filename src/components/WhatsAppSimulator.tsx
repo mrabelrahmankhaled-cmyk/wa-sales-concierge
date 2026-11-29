@@ -69,6 +69,14 @@ function renderWhatsAppBoldSegments(segment: string, keyPrefix: string): React.R
   return nodes;
 }
 
+function formatReadableUrlLabel(url: string): string {
+  try {
+    return decodeURI(url);
+  } catch {
+    return url;
+  }
+}
+
 /**
  * Renders message text with clickable URLs AND native WhatsApp `*bold*` formatting.
  */
@@ -89,7 +97,7 @@ function renderMessageContent(text: string): React.ReactNode {
             dir="ltr"
             className="inline-block text-[#027eb5] hover:text-[#015f8a] underline decoration-[#027eb5]/60 underline-offset-2 font-medium break-all"
           >
-            {cleanUrl}
+            {formatReadableUrlLabel(cleanUrl)}
           </a>
           {renderWhatsAppBoldSegments(trailing, `trail_${index}`)}
         </React.Fragment>
