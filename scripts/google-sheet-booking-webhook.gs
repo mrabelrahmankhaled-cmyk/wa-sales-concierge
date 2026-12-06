@@ -42,11 +42,24 @@ function jsonResponse_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
+/** Clean display value: trims, collapses whitespace runs to one space, caps length. Used for the email. */
 function str_(value, maxLen) {
   var s = value === undefined || value === null ? "" : String(value);
-  // Prevent spreadsheet formula injection (cells starting with = + - @).
-  if (/^[=+\-@]/.test(s)) s = "'" + s;
+  s = s.replace(/\s+/g, " ").trim();
   return s.slice(0, maxLen || 200);
+}
+
+/** Phone: all whitespace removed so it stays tappable (e.g. "+966 55 123 4567" -> "+966551234567"). */
+function phone_(value) {
+  return str_(value, 40).replace(/\s+/g, "").slice(0, 20);
+}
+
+/**
+ * Sheet-cell value ONLY: prevents spreadsheet formula injection (cells starting with = + - @).
+ * The leading ' is a Sheets text marker (not shown in the cell) — never use it in the email.
+ */
+function cell_(s) {
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
 }
 
 function doPost(e) {
@@ -92,11 +105,12 @@ function doPost(e) {
       return jsonResponse_({ ok: true, duplicate: true, referenceId: referenceId });
     }
 
-    var row = [
+    // Clean values (same column order as HEADERS) — used as-is in the email.
+    var values = [
       str_(payload.createdAtRiyadh, 30),
       referenceId,
       str_(payload.patientName, 80),
-      str_(payload.phone, 20),
+      phone_(payload.phone),
       str_(payload.serviceName, 120),
       str_(payload.branch, 80),
       str_(payload.preferredDay, 60),
@@ -104,14 +118,15 @@ function doPost(e) {
       str_(payload.preferredTimeSlot, 20),
       "بانتظار تأكيد الاستقبال",
     ];
-    sheet.appendRow(row);
+    // Formula-injection protection applies ONLY to what is written into the sheet.
+    sheet.appendRow(values.map(cell_));
 
     var receptionEmail = props.getProperty("RECEPTION_EMAIL");
     if (receptionEmail) {
       var clinicName = str_(payload.clinicName, 120);
       var lines = [];
       for (var i = 0; i < HEADERS.length; i++) {
-        lines.push(HEADERS[i] + ": " + row[i]);
+        lines.push(HEADERS[i] + ": " + values[i]);
       }
       MailApp.sendEmail({
         to: receptionEmail,
