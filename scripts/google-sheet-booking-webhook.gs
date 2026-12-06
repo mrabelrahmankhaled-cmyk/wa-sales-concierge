@@ -1,5 +1,5 @@
 /**
- * رَحْب (Rahb) — Clinic booking webhook → Google Sheet + instant reception email.
+ * رَدّك (Raddak) — Clinic booking webhook → Google Sheet + instant reception email.
  * Google Apps Script. Free; no servers, no npm packages.
  *
  * ── SETUP (5 minutes, once per clinic) ────────────────────────────────────────────────
@@ -15,7 +15,7 @@
  * 5. Copy the Web app URL (ends with /exec) into Vercel env:
  *      BOOKING_WEBHOOK_URL_<SLUG>    = https://script.google.com/macros/s/XXXX/exec
  *      BOOKING_WEBHOOK_SECRET_<SLUG> = <same WEBHOOK_SECRET>
- *    (<SLUG> = clinic slug uppercased, non-alphanumerics → "_", e.g. rahb-riyadh → RAHB_RIYADH)
+ *    (<SLUG> = clinic slug uppercased, non-alphanumerics → "_", e.g. raddak-riyadh → RADDAK_RIYADH)
  * 6. After editing this script later: Deploy → Manage deployments → Edit → New version.
  *
  * Notes:
@@ -117,7 +117,7 @@ function doPost(e) {
         to: receptionEmail,
         subject: "طلب حجز جديد " + referenceId + " — " + clinicName,
         body:
-          "طلب حجز جديد عبر مساعد رَحْب على واتساب\n\n" +
+          "طلب حجز جديد عبر مساعد رَدّك على واتساب\n\n" +
           lines.join("\n") +
           "\n\nيرجى التواصل مع المراجع لتأكيد الموعد النهائي.",
       });
@@ -135,5 +135,5 @@ function doPost(e) {
 
 /** Health check: open the /exec URL in a browser. */
 function doGet() {
-  return jsonResponse_({ ok: true, service: "rahb-booking-webhook" });
+  return jsonResponse_({ ok: true, service: "raddak-booking-webhook" });
 }

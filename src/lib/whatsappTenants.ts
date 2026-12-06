@@ -1,7 +1,7 @@
 import { logSafe } from "./safeLog";
 import { listStoreSlugs, loadStore } from "./store";
 
-/** `rahb-riyadh` -> `RAHB_RIYADH` (uppercase, non-alphanumeric -> `_`), used for per-tenant env var names. */
+/** `raddak-riyadh` -> `RADDAK_RIYADH` (uppercase, non-alphanumeric -> `_`), used for per-tenant env var names. */
 export function normalizeEnvSlug(slug: string): string {
   return slug.toUpperCase().replace(/[^A-Z0-9]/g, "_");
 }

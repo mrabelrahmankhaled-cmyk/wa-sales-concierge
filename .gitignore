@@ -7,3 +7,6 @@ coverage/
 .DS_Store
 *.tsbuildinfo
 next-env.d.ts
+
+# Clinic onboarding intake files (contain reception contact + approver PII) — never commit
+*-intake.json

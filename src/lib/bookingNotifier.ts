@@ -220,7 +220,7 @@ export async function notifyClinicBooking(input: NotifyBookingInput): Promise<Bo
         method: "POST",
         headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({
-          from: process.env.BOOKING_EMAIL_FROM?.trim() || "Rahb Bookings <onboarding@resend.dev>",
+          from: process.env.BOOKING_EMAIL_FROM?.trim() || "Raddak Bookings <onboarding@resend.dev>",
           to: [notifyEmail],
           subject: `طلب حجز جديد ${booking.referenceId} — ${config.storeName}`,
           html,

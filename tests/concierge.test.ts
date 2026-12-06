@@ -897,7 +897,7 @@ describe("6. Darlena Tenant (Winter Jalabiyas, Cloche Abayas, <=199 SAR & Riyadh
   });
 });
 
-describe("7. Rahb Clinic Vertical (demo-clinic, Booking Capture, Riyadh Dates & Guardrails)", () => {
+describe("7. Raddak Clinic Vertical (demo-clinic, Booking Capture, Riyadh Dates & Guardrails)", () => {
   // Sunday 2026-12-06 12:00 in Asia/Riyadh (UTC+3)
   const SUNDAY_NOON_RIYADH = new Date("2026-12-06T09:00:00Z");
 
@@ -923,10 +923,16 @@ describe("7. Rahb Clinic Vertical (demo-clinic, Booking Capture, Riyadh Dates & 
     for (const required of ["demo-clinic", "demo-jewelry", "emerald-jw", "darlena"]) {
       assert.ok(slugs.includes(required), `Missing tenant ${required}`);
     }
+    for (const slug of ["demo-jewelry", "emerald-jw", "darlena"]) {
+      assert.equal(isClinicStore(loadStore(slug, { bypassCache: true }).config), false, `${slug} must default to e-commerce`);
+    }
     for (const slug of slugs) {
       const store = loadStore(slug, { bypassCache: true });
-      if (slug === "demo-clinic") continue;
-      assert.equal(isClinicStore(store.config), false, `${slug} must default to e-commerce`);
+      if (isClinicStore(store.config)) {
+        // Every clinic tenant (demo or onboarded) loads cleanly and never carries fake product URLs.
+        assert.ok(store.catalog.every((p) => p.url === undefined), `${slug}: clinic services must not carry URLs`);
+        continue;
+      }
       assert.ok(store.catalog.length > 0);
       assert.ok(store.catalog.every((p) => typeof p.url === "string" && p.url.length > 0));
     }
@@ -955,7 +961,7 @@ describe("7. Rahb Clinic Vertical (demo-clinic, Booking Capture, Riyadh Dates & 
   });
 
   it("new-clinic CLI scaffolds an empty catalog without demo prices and prints a loud warning", () => {
-    const slug = "tmp-rahb-clinic-test";
+    const slug = "tmp-raddak-clinic-test";
     const dir = path.join(process.cwd(), "src", "stores", slug);
     try {
       const out = execFileSync(
@@ -980,7 +986,7 @@ describe("7. Rahb Clinic Vertical (demo-clinic, Booking Capture, Riyadh Dates & 
   });
 
   it("new-clinic CLI emits the exact catalog WARNING on stderr", () => {
-    const slug = "tmp-rahb-clinic-warn";
+    const slug = "tmp-raddak-clinic-warn";
     const dir = path.join(process.cwd(), "src", "stores", slug);
     try {
       const res = spawnSync(
@@ -1070,7 +1076,7 @@ describe("7. Rahb Clinic Vertical (demo-clinic, Booking Capture, Riyadh Dates & 
     assert.equal(missing.error, "missing_fields");
   });
 
-  it("demo booking performs no disk writes or PII logs and returns a structured RHB- confirmation", async () => {
+  it("demo booking performs no disk writes or PII logs and returns a structured RDK- confirmation", async () => {
     const writes: string[] = [];
     const logs: string[] = [];
     const originals = {
@@ -1146,7 +1152,7 @@ describe("7. Rahb Clinic Vertical (demo-clinic, Booking Capture, Riyadh Dates & 
     );
 
     assert.ok(result.booking, "Expected booking confirmation on the agent result");
-    assert.match(result.booking!.referenceId, /^RHB-[A-Z0-9]{4}$/);
+    assert.match(result.booking!.referenceId, /^RDK-[A-Z0-9]{4}$/);
     assert.equal(result.booking!.status, "pending_reception_confirmation");
     assert.equal(result.booking!.resolvedDate, "2026-12-07");
 
@@ -1595,7 +1601,7 @@ describe("9. Production WhatsApp Webhook (HMAC, after() Ack, Deadline, Tenants, 
   });
 
   it("resolveWhatsAppTenant maps distinct phone_number_ids to tenants with env-only tokens", () => {
-    assert.equal(normalizeEnvSlug("rahb-riyadh.2"), "RAHB_RIYADH_2");
+    assert.equal(normalizeEnvSlug("raddak-riyadh.2"), "RADDAK_RIYADH_2");
 
     env.WA_TOKEN_TMP_LIVE_CLINIC = "clinic-token";
     const viaJson = resolveWhatsAppTenant(CLINIC_PHONE_ID);
@@ -1721,7 +1727,7 @@ describe("9. Production WhatsApp Webhook (HMAC, after() Ack, Deadline, Tenants, 
         store: live,
         channel: "whatsapp",
         conversationId: "wa:conv-1",
-        booking: { ...booking, referenceId: "RHB-ZZZZ" },
+        booking: { ...booking, referenceId: "RDK-ZZZZ" },
         fetchImpl: sheet.fn,
       });
       assert.deepEqual(dup, { notified: false, skippedDuplicate: true });
@@ -1820,8 +1826,280 @@ describe("9. Production WhatsApp Webhook (HMAC, after() Ack, Deadline, Tenants, 
     assert.equal(graphCalls.length, 1, "Duplicate message.id must not re-reply");
     assert.equal(sheetCalls.length, 1, "Booking delivered exactly once");
     assert.equal(sheetCalls[0].body.patientName, PATIENT_NAME);
-    assert.match(String(sheetCalls[0].body.referenceId), /^RHB-[A-Z0-9]{4}$/);
+    assert.match(String(sheetCalls[0].body.referenceId), /^RDK-[A-Z0-9]{4}$/);
     assertNoPii(logs.lines);
     assert.ok(logs.lines.some((l) => l.includes("whatsapp_turn")), "Safe telemetry is still emitted");
+  });
+});
+
+// ==============================================================================
+// 10. Clinic Onboarding (/onboard intake → config/catalog, priceType, offer expiry, CLI --from)
+// ==============================================================================
+import {
+  buildClinicFilesFromOnboarding,
+  buildIntakeFile,
+  buildOnboardingSummaryText,
+  buildOnboardingWhatsAppPayload,
+  ClinicOnboardingError,
+  formatOnboardingAgentPrompt,
+  ONBOARD_WHATSAPP_URL_LIMIT,
+  parseClinicOnboardingInput,
+  suggestClinicSlug,
+  type ClinicOnboardingSubmission,
+} from "../src/lib/clinicOnboarding";
+import type { LoadedStore as OnboardLoadedStore } from "../src/lib/types";
+
+describe("10. Clinic Onboarding (Intake Form, priceType/offerEndsAt & new-clinic --from)", () => {
+  // 2026-12-06 12:00 Asia/Riyadh
+  const NOW = new Date("2026-12-06T09:00:00Z");
+  const RECEPTION_EMAIL = "reception.private@clinic-test.sa";
+  const RECEPTION_PHONE = "0559876543";
+
+  const baseSubmission = (): ClinicOnboardingSubmission => ({
+    clinicName: "عيادات الندى للجلدية",
+    slug: "alnada-riyadh",
+    city: "الرياض",
+    branches: ["فرع الملقا", "فرع النرجس"],
+    workingHours: "السبت - الخميس: 10 صباحاً - 10 مساءً",
+    closedWeekdays: [5],
+    installments: { tabby: true, tamara: true, note: "للمبالغ فوق 500 ريال" },
+    cancellationPolicy: "الإلغاء أو التعديل مجاناً قبل 24 ساعة.",
+    receptionEmail: RECEPTION_EMAIL,
+    receptionPhone: RECEPTION_PHONE,
+    whatsappMode: "coexistence",
+    pricingMode: "manual",
+    services: [
+      { name: "تنظيف بشرة عميق", price: 299, priceType: "fixed", duration: "60 دقيقة" },
+      {
+        name: "فيلر شفايف",
+        price: 900,
+        priceType: "from",
+        offerNote: "خصم 15% لأول جلسة",
+        offerEndsAt: "2026-12-31",
+        branches: ["فرع الملقا"],
+      },
+    ],
+    approvedByClinic: true,
+    approverName: "سارة المدير",
+    approverRole: "مدير العيادة",
+    approvedAt: "2026-12-06 12:00 (Asia/Riyadh)",
+  });
+
+  const assertIssue = (input: ClinicOnboardingSubmission, pattern: RegExp) => {
+    assert.throws(
+      () => buildClinicFilesFromOnboarding(input, NOW),
+      (err: unknown) => err instanceof ClinicOnboardingError && err.issues.some((i) => pattern.test(i))
+    );
+  };
+
+  it("buildClinicFilesFromOnboarding produces schema-valid config/catalog without reception or approver PII", () => {
+    const files = buildClinicFilesFromOnboarding(baseSubmission(), NOW);
+    assert.equal(files.slug, "alnada-riyadh");
+    StoreConfigSchema.parse(files.config);
+    ClinicCatalogSchema.parse(files.catalog);
+    assert.equal(files.config.vertical, "clinic");
+    assert.equal(files.config.isDemo, false);
+    assert.deepEqual(files.config.branches, ["فرع الملقا", "فرع النرجس"]);
+    assert.deepEqual(files.config.closedWeekdays, [5]);
+    assert.ok(String(files.config.installments).includes("تابي"));
+    assert.ok(files.config.greetingMessage.includes("عيادات الندى للجلدية"));
+    assert.ok(files.config.greetingMessage.includes("لا نطلب رقم الهوية"));
+    assert.ok(files.config.greetingMessage.includes("المساعد الآلي للحجوزات (رَدّك)"));
+    assert.equal(files.config.brandFooter, "مدعوم من رَدّك — استقبال وحجوزات عيادتك 24 ساعة");
+    assert.ok((files.config.quickPrompts ?? []).length >= 3);
+
+    const configJson = JSON.stringify(files.config);
+    for (const secretish of [RECEPTION_EMAIL, RECEPTION_PHONE, "سارة المدير", "مدير العيادة", "receptionEmail", "receptionPhone", "approver", "approvedAt"]) {
+      assert.ok(!configJson.includes(secretish), `config.json must not contain ${secretish}`);
+    }
+    assert.deepEqual(files.setupReminders, {
+      receptionEmail: RECEPTION_EMAIL,
+      receptionPhone: RECEPTION_PHONE,
+      whatsappMode: "coexistence",
+    });
+
+    const filler = files.catalog.find((s) => s.name === "فيلر شفايف");
+    assert.equal(filler?.priceType, "from");
+    assert.equal(filler?.offerEndsAt, "2026-12-31");
+    assert.deepEqual(filler?.branches, ["فرع الملقا"]);
+    assert.equal(files.catalog.find((s) => s.name === "تنظيف بشرة عميق")?.priceType, "fixed");
+  });
+
+  it("rejects demo- slugs, secret keys, and missing approval / approverName / approverRole", () => {
+    assertIssue({ ...baseSubmission(), slug: "demo-nada" }, /slug_reserved/);
+    assertIssue({ ...baseSubmission(), approvedByClinic: false }, /approval_required/);
+    assertIssue({ ...baseSubmission(), approverName: "  " }, /approverName_required/);
+    assertIssue({ ...baseSubmission(), approverRole: "" }, /approverRole_required/);
+    for (const key of ["accessToken", "appSecret", "webhookSecret"]) {
+      assertIssue({ ...baseSubmission(), [key]: "x" } as ClinicOnboardingSubmission, /secret_keys_not_allowed/);
+      assert.throws(
+        () => parseClinicOnboardingInput({ submission: { ...baseSubmission(), [key]: "x" } }),
+        ClinicOnboardingError
+      );
+    }
+    assert.ok(!suggestClinicSlug("demo", "").startsWith("demo-"));
+    assert.match(suggestClinicSlug("عيادات الندى", "الرياض"), /^[a-z0-9-]+$/);
+  });
+
+  it("strips expired clinic offers from search/lookup results (Asia/Riyadh) while keeping active ones", () => {
+    const store: OnboardLoadedStore = {
+      config: loadStore("demo-clinic").config,
+      catalog: [
+        { code: "OFF-OLD", name: "جلسة ليزر كربوني", category: "ليزر", price: 450, inStock: true, description: "ليزر كربوني", offerNote: "عرض الصيف 1+1", offerEndsAt: "2026-12-05" },
+        { code: "OFF-NEW", name: "جلسة ليزر فراكشنال", category: "ليزر", price: 800, priceType: "from", inStock: true, description: "ليزر فراكشنال", offerNote: "خصم الشتاء 20%", offerEndsAt: "2026-12-06" },
+      ],
+    };
+    const search = searchProducts(store, { query: "ليزر" }, NOW) as { products: Array<Record<string, unknown>> };
+    const old = search.products.find((p) => p.code === "OFF-OLD")!;
+    const active = search.products.find((p) => p.code === "OFF-NEW")!;
+    assert.equal(old.offerNote, undefined, "expired offer must be stripped");
+    assert.equal(old.offerEndsAt, undefined);
+    assert.ok(!JSON.stringify(search).includes("عرض الصيف"), "model must never see the expired promotion");
+    assert.equal(active.offerNote, "خصم الشتاء 20%", "offer ending today (Riyadh) is still active");
+    assert.equal(active.priceType, "from");
+    assert.equal(active.priceLabel, "يبدأ من 800 ريال");
+    assert.equal(old.priceType, "fixed");
+
+    // Searching the expired offer text finds nothing via the offer.
+    const bySummer = searchProducts(store, { query: "عرض الصيف" }, NOW) as { totalMatches: number };
+    assert.equal(bySummer.totalMatches, 0);
+
+    const lookup = getProductByCode(store, { code: "OFF-OLD" }, NOW) as { product: Record<string, unknown> };
+    assert.equal(lookup.product.offerNote, undefined);
+
+    // Just after midnight Riyadh on Dec 7 (still Dec 6 in UTC) the Dec-6 offer is expired.
+    const dec7Riyadh = new Date("2026-12-06T21:30:00Z");
+    const later = searchProducts(store, { query: "فراكشنال" }, dec7Riyadh) as { products: Array<Record<string, unknown>> };
+    assert.equal(later.products[0].offerNote, undefined);
+
+    // E-commerce tenants are untouched (raw product objects).
+    const jewelry = loadStore("demo-jewelry");
+    const jr = searchProducts(jewelry, { query: "خاتم" }, NOW) as { products: Array<Record<string, unknown>> };
+    assert.ok(jr.products.length === 0 || !("priceLabel" in jr.products[0]));
+  });
+
+  it("clinic system prompt instructs 'يبدأ من' for priceType from and forbids expired offers", () => {
+    const clinic = loadStore("demo-clinic");
+    const prompt = buildSystemPrompt(clinic, NOW);
+    // Raddak branding
+    assert.ok(prompt.startsWith('أنت "رَدّك"'));
+    assert.equal(clinic.config.storeName, "عيادات رَدّك التجريبية للتجميل والأسنان");
+    assert.equal(clinic.config.brandFooter, "مدعوم من رَدّك — استقبال وحجوزات عيادتك 24 ساعة");
+    assert.ok(!JSON.stringify(clinic.config).includes("رَحْب"));
+    assert.ok(prompt.includes('priceType = "from"'));
+    assert.ok(prompt.includes("يبدأ من <السعر> ريال"));
+    assert.ok(prompt.includes("يُمنع ذكر أي عرض انتهى تاريخه"));
+    assert.ok(prompt.includes("offerEndsAt"));
+  });
+
+  it("buildOnboardingWhatsAppPayload sends the full summary when it fits and switches to the short summary + JSON note above 6,000 encoded chars", () => {
+    // A typical clinic (2 services) fits: the full summary with every detail is sent.
+    const typical = buildOnboardingWhatsAppPayload(baseSubmission());
+    assert.equal(ONBOARD_WHATSAPP_URL_LIMIT, 6000);
+    assert.equal(typical.truncated, false);
+    assert.equal(typical.text, buildOnboardingSummaryText(baseSubmission()));
+    assert.ok(typical.text.includes("فيلر شفايف") && typical.text.includes("يبدأ من 900 ريال"));
+    assert.ok(typical.text.includes(RECEPTION_EMAIL));
+
+    const small: ClinicOnboardingSubmission = {
+      ...baseSubmission(),
+      clinicName: "ع",
+      city: "ج",
+      branches: [],
+      workingHours: "9-5",
+      cancellationPolicy: "24h",
+      installments: { tabby: false, tamara: false },
+      receptionEmail: "",
+      receptionPhone: "",
+      pricingMode: "whatsapp_attachment",
+      services: [],
+    };
+    // Arabic text encodes ~6x, so even a tiny submission is checked against the real encoded length.
+    const smallPayload = buildOnboardingWhatsAppPayload(small);
+    const fullSmall = buildOnboardingSummaryText(small);
+    assert.equal(smallPayload.truncated, encodeURIComponent(fullSmall).length > ONBOARD_WHATSAPP_URL_LIMIT);
+    if (!smallPayload.truncated) assert.equal(smallPayload.text, fullSmall);
+
+    const big = { ...baseSubmission(), services: Array.from({ length: 40 }, (_, i) => ({ name: `خدمة رقم ${i + 1} للبشرة`, price: 100 + i, priceType: "fixed" as const })) };
+    const payload = buildOnboardingWhatsAppPayload(big);
+    assert.equal(payload.truncated, true);
+    assert.ok(payload.text.includes("alnada-riyadh-intake.json"));
+    assert.ok(payload.text.includes("أرفقوا الملف"));
+    assert.ok(payload.text.includes("عيادات الندى للجلدية"));
+    assert.ok(payload.text.includes("الرياض"));
+    assert.ok(payload.text.includes("40"));
+    assert.ok(payload.text.includes("سارة المدير") && payload.text.includes("مدير العيادة"));
+    assert.ok(payload.text.includes("2026-12-06 12:00 (Asia/Riyadh)"));
+    assert.ok(!payload.text.includes("خدمة رقم 1 للبشرة"), "short summary must not list services");
+
+    const prompt = formatOnboardingAgentPrompt({ ...big, pricingMode: "whatsapp_attachment" });
+    assert.ok(prompt.includes("/demo/alnada-riyadh"));
+    assert.ok(prompt.includes("MUST be reviewed and approved by the clinic"));
+  });
+
+  it("new-clinic CLI --from writes PII-free config + catalog (priceType/offerEndsAt preserved) and prints reminders", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "raddak-intake-"));
+    const submission = { ...baseSubmission(), slug: "tmp-onboard-clinic" };
+    const intakePath = path.join(tmpDir, "tmp-onboard-clinic-intake.json");
+    fs.writeFileSync(intakePath, JSON.stringify(buildIntakeFile(submission, NOW)));
+    const storeDir = path.join(process.cwd(), "src", "stores", "tmp-onboard-clinic");
+    try {
+      const res = spawnSync(process.execPath, ["scripts/new-clinic.mjs", "--from", intakePath], {
+        cwd: process.cwd(),
+        encoding: "utf-8",
+      });
+      assert.equal(res.status, 0, res.stderr);
+      const configRaw = fs.readFileSync(path.join(storeDir, "config.json"), "utf-8");
+      for (const pii of [RECEPTION_EMAIL, RECEPTION_PHONE, "سارة المدير", "مدير العيادة"]) {
+        assert.ok(!configRaw.includes(pii), `config.json must not contain ${pii}`);
+      }
+      const loaded = loadStore("tmp-onboard-clinic", { bypassCache: true });
+      assert.equal(loaded.catalog.length, 2);
+      const filler = loaded.catalog.find((s) => s.name === "فيلر شفايف");
+      assert.equal(filler?.priceType, "from");
+      assert.equal(filler?.offerEndsAt, "2026-12-31");
+
+      assert.ok(res.stdout.includes("RECEPTION_EMAIL"));
+      assert.ok(res.stdout.includes(RECEPTION_EMAIL), "reminder shows the ops email in the terminal only");
+      assert.ok(res.stdout.includes("do NOT commit"));
+      for (const v of ["WA_TOKEN_TMP_ONBOARD_CLINIC", "WA_APP_SECRET_TMP_ONBOARD_CLINIC", "BOOKING_WEBHOOK_URL_TMP_ONBOARD_CLINIC", "BOOKING_WEBHOOK_SECRET_TMP_ONBOARD_CLINIC", "/demo/tmp-onboard-clinic"]) {
+        assert.ok(res.stdout.includes(v), `missing ${v}`);
+      }
+    } finally {
+      fs.rmSync(storeDir, { recursive: true, force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("new-clinic CLI --from refuses demo- slugs / unapproved intakes and warns loudly on an empty catalog", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "raddak-intake-"));
+    const run = (sub: ClinicOnboardingSubmission) => {
+      const p = path.join(tmpDir, `${sub.slug}-intake.json`);
+      fs.writeFileSync(p, JSON.stringify(buildIntakeFile(sub, NOW)));
+      return spawnSync(process.execPath, ["scripts/new-clinic.mjs", "--from", p], { cwd: process.cwd(), encoding: "utf-8" });
+    };
+    const emptyDir = path.join(process.cwd(), "src", "stores", "tmp-onboard-empty");
+    try {
+      const demo = run({ ...baseSubmission(), slug: "demo-onboard" });
+      assert.notEqual(demo.status, 0);
+      assert.match(demo.stderr, /slug_reserved/);
+      assert.ok(!fs.existsSync(path.join(process.cwd(), "src", "stores", "demo-onboard")));
+
+      const unapproved = run({ ...baseSubmission(), slug: "tmp-onboard-unapproved", approvedByClinic: false });
+      assert.notEqual(unapproved.status, 0);
+      assert.match(unapproved.stderr, /approval_required/);
+
+      const empty = run({ ...baseSubmission(), slug: "tmp-onboard-empty", pricingMode: "whatsapp_attachment", services: [] });
+      assert.equal(empty.status, 0, empty.stderr);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(emptyDir, "catalog.json"), "utf-8")), []);
+      assert.ok(
+        empty.stderr.includes(
+          "WARNING: Fill src/stores/tmp-onboard-empty/catalog.json with this clinic's real services before sharing the link."
+        )
+      );
+    } finally {
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

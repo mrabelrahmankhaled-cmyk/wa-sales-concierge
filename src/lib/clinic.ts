@@ -300,7 +300,7 @@ const REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export function generateBookingReference(): string {
   let id = "";
   for (let i = 0; i < 4; i++) id += REF_ALPHABET[randomInt(REF_ALPHABET.length)];
-  return `RHB-${id}`;
+  return `RDK-${id}`;
 }
 
 /**
@@ -415,7 +415,13 @@ export function captureBookingRequest(
     resolvedDateLabel: day.label,
     originalDayPhrase: day.original,
     timeSlot: slot,
-    service: { code: service.code, name: service.name, price: service.price, currency: store.config.currency },
+    service: {
+      code: service.code,
+      name: service.name,
+      price: service.price,
+      priceType: service.priceType ?? "fixed",
+      currency: store.config.currency,
+    },
     branch,
     // Validated fields kept structured for reception delivery (bookingNotifier). Never logged.
     patientName: values.patientName,

@@ -109,6 +109,13 @@ export const ProductSchema = z.object({
   offerNote: z.string().min(1).optional(),
   /** Branches where the service is available. */
   branches: z.array(z.string().min(1)).optional(),
+  /** Clinic pricing: "fixed" (default when omitted) or "from" ("يبدأ من <price>"). */
+  priceType: z.enum(["fixed", "from"]).optional(),
+  /** Last day the offerNote is valid (YYYY-MM-DD, evaluated in Asia/Riyadh). */
+  offerEndsAt: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "offerEndsAt must be YYYY-MM-DD")
+    .optional(),
 });
 
 /** Strict e-commerce catalog: non-empty, and every product carries a purchase URL. */

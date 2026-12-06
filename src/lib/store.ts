@@ -121,6 +121,45 @@ export function isClinicStore(config: Pick<StoreConfig, "vertical">): boolean {
   return config.vertical === "clinic";
 }
 
+/** Today's calendar date in Asia/Riyadh as `YYYY-MM-DD`. */
+export function getRiyadhIsoDate(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Riyadh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+/** True when the offer's last valid day (`offerEndsAt`, Asia/Riyadh) is before today. */
+export function isOfferExpired(product: Pick<Product, "offerEndsAt">, now: Date = new Date()): boolean {
+  if (!product.offerEndsAt) return false;
+  return getRiyadhIsoDate(now) > product.offerEndsAt;
+}
+
+/**
+ * Prepares a clinic service for the model: expired offers are stripped in code (the model never
+ * sees them) and `priceType` is made explicit with a ready-to-use Arabic price label.
+ */
+export function presentClinicService(
+  product: Product,
+  currency: string,
+  now: Date = new Date()
+): Record<string, unknown> {
+  const { offerNote, offerEndsAt, ...rest } = product;
+  const priceType = product.priceType ?? "fixed";
+  const out: Record<string, unknown> = {
+    ...rest,
+    priceType,
+    priceLabel: priceType === "from" ? `يبدأ من ${product.price} ${currency}` : `${product.price} ${currency}`,
+  };
+  if (offerNote && !isOfferExpired(product, now)) {
+    out.offerNote = offerNote;
+    if (offerEndsAt) out.offerEndsAt = offerEndsAt;
+  }
+  return out;
+}
+
 /** Demo tenants never persist or log booking PII. */
 export function isDemoStore(config: Pick<StoreConfig, "isDemo" | "slug">): boolean {
   return config.isDemo === true || config.slug.toLowerCase().startsWith("demo-");
@@ -238,8 +277,12 @@ const STOP_WORDS = new Set(
  */
 export function getProductByCode(
   store: LoadedStore,
-  args: GetProductByCodeArgs
+  args: GetProductByCodeArgs,
+  now: Date = new Date()
 ): Record<string, unknown> {
+  const clinic = isClinicStore(store.config);
+  const present = (p: Product): unknown =>
+    clinic ? presentClinicService(p, store.config.currency, now) : p;
   const rawCode = (args.code ?? "").trim();
   if (!rawCode) {
     return {
@@ -256,7 +299,7 @@ export function getProductByCode(
       found: true,
       matchType: "exact",
       currency: store.config.currency,
-      product: exact,
+      product: present(exact),
       stockNote: exact.inStock
         ? "متوفرة حالياً وجاهزة للشحن الفوري"
         : "غير متوفرة حالياً (نفدت الكمية) — استخدم أداة search_products لاقتراح بديل متوفر من نفس الفئة",
@@ -273,8 +316,8 @@ export function getProductByCode(
       found: true,
       matchType: "partial",
       currency: store.config.currency,
-      product: partialMatches[0],
-      matches: partialMatches,
+      product: present(partialMatches[0]),
+      matches: partialMatches.map(present),
     };
   }
 
@@ -291,8 +334,10 @@ export function getProductByCode(
  */
 export function searchProducts(
   store: LoadedStore,
-  args: SearchProductsArgs
+  args: SearchProductsArgs,
+  now: Date = new Date()
 ): Record<string, unknown> {
+  const clinic = isClinicStore(store.config);
   const { query = "", maxPrice, category, inStockOnly = false } = args;
 
   let candidates = store.catalog.filter((product) => {
@@ -331,7 +376,8 @@ export function searchProducts(
             product.karat ?? "",
             (product.sizes ?? []).join(" "),
             product.description,
-            product.offerNote ?? "",
+            // Expired offers are not searchable (and never reach the model).
+            clinic && isOfferExpired(product, now) ? "" : product.offerNote ?? "",
           ].join(" ")
         );
 
@@ -407,7 +453,9 @@ export function searchProducts(
       category: category || null,
       inStockOnly,
     },
-    products: candidates.slice(0, 6),
+    products: clinic
+      ? candidates.slice(0, 6).map((p) => presentClinicService(p, store.config.currency, now))
+      : candidates.slice(0, 6),
   };
 }
 

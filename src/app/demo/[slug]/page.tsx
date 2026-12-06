@@ -25,7 +25,7 @@ export async function generateMetadata({
     const storeName = store.config.storeName;
     const clinic = isClinicStore(store.config);
     const title = clinic
-      ? `رَحْب | تجربة المساعد الذكي — ${storeName}`
+      ? `رَدّك | تجربة المساعد الذكي — ${storeName}`
       : `تجربة المساعد الذكي — ${storeName}`;
     const description = clinic
       ? "موظفة حجوزات ذكية على واتساب 24 ساعة باللهجة السعودية — ردود فورية من أسعار العيادة المعتمدة وحجز جاهز للاستقبال."

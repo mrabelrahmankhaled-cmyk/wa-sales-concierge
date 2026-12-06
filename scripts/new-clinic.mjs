@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
- * رَحْب (Rahb) — fast clinic onboarding helper.
+ * رَدّك (Raddak) — fast clinic onboarding helper.
  *
  * Usage:
  *   npm run new-clinic -- --slug <slug> --name "<clinic name>" --city "<city>" [--phone "+9665XXXXXXXX"] [--force]
+ *   npm run new-clinic -- --from ./<slug>-intake.json [--force]     (file downloaded from /onboard)
  *
  * Creates:
  *   src/stores/<slug>/config.json   (vertical: "clinic", isDemo: false, no demoBadge, PDPL greeting)
@@ -16,7 +17,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export function parseNewClinicArgs(argv) {
-  const out = { slug: "", name: "", city: "", phone: "", force: false };
+  const out = { slug: "", name: "", city: "", phone: "", from: "", force: false };
   for (let i = 2; i < argv.length; i++) {
     const arg = argv[i];
     const next = () => (argv[i + 1] !== undefined ? String(argv[++i]) : "");
@@ -24,6 +25,7 @@ export function parseNewClinicArgs(argv) {
     else if (arg === "--name") out.name = next().trim();
     else if (arg === "--city") out.city = next().trim();
     else if (arg === "--phone") out.phone = next().trim();
+    else if (arg === "--from") out.from = next().trim();
     else if (arg === "--force") out.force = true;
   }
   return out;
@@ -32,7 +34,7 @@ export function parseNewClinicArgs(argv) {
 export function buildClinicGreeting(name) {
   return (
     `يا هلا ومرحباً بك في ${name} 🌿\n` +
-    "أنت تتحدث الآن مع المساعد الآلي للحجوزات (رَحْب)، والبيانات التي تشاركها تُستخدم فقط لتأكيد موعدك مع العيادة.\n" +
+    "أنت تتحدث الآن مع المساعد الآلي للحجوزات (رَدّك)، والبيانات التي تشاركها تُستخدم فقط لتأكيد موعدك مع العيادة.\n" +
     "كيف أقدر أخدمك اليوم؟ تقدر تسأل عن الأسعار والعروض أو تحجز موعدك مباشرة."
   );
 }
@@ -43,8 +45,8 @@ export function buildClinicConfig({ slug, name, city, phone }) {
     vertical: "clinic",
     isDemo: false,
     storeName: name,
-    brandFooter: "مدعوم من رَحْب — استقبال وحجوزات عيادتك 24 ساعة",
-    tagline: "رَحْب — استقبال وحجوزات عيادتك على واتساب 24 ساعة",
+    brandFooter: "مدعوم من رَدّك — استقبال وحجوزات عيادتك 24 ساعة",
+    tagline: "رَدّك — استقبال وحجوزات عيادتك على واتساب 24 ساعة",
     dialect: "Saudi Arabic",
     currency: "ريال",
     branches: [city],
@@ -82,11 +84,16 @@ export function scaffoldClinic({ slug, name, city, phone = "", force = false }, 
   return { outDir, config };
 }
 
-function main() {
+async function main() {
   const args = parseNewClinicArgs(process.argv);
+  if (args.from) {
+    await mainFromIntake(args);
+    return;
+  }
   if (!args.slug || !args.name || !args.city) {
     console.error(
-      'Usage:\n  npm run new-clinic -- --slug <slug> --name "<clinic name>" --city "<city>" [--phone "+9665XXXXXXXX"] [--force]'
+      'Usage:\n  npm run new-clinic -- --slug <slug> --name "<clinic name>" --city "<city>" [--phone "+9665XXXXXXXX"] [--force]\n' +
+        "  npm run new-clinic -- --from ./<slug>-intake.json [--force]"
     );
     process.exit(1);
   }
@@ -109,19 +116,101 @@ function main() {
   }
   console.warn(`${bar}\n`);
 
-  const envSlug = normalizeEnvSlug(args.slug);
+  printGoLive(args.slug);
+}
+
+function printGoLive(slug) {
+  const envSlug = normalizeEnvSlug(slug);
   console.log("🚀 Go-live: add these Vercel environment variables (secrets stay OUT of config.json):");
-  for (const line of goLiveEnvVarNames(args.slug)) {
+  for (const line of goLiveEnvVarNames(slug)) {
     console.log(`   ${line}`);
   }
   console.log(
-    `   Route the number: set "whatsappPhoneNumberId" in src/stores/${args.slug}/config.json` +
+    `   Route the number: set "whatsappPhoneNumberId" in src/stores/${slug}/config.json` +
       ` or add it to WA_TENANTS_JSON. (<SLUG> for this clinic = ${envSlug})`
   );
+  console.log(`   Preview URL: /demo/${slug}`);
   console.log("   Booking sheet setup: scripts/google-sheet-booking-webhook.gs (setup steps at the top).\n");
 }
 
-/** `rahb-riyadh` -> `RAHB_RIYADH` (must match src/lib/whatsappTenants.ts#normalizeEnvSlug). */
+/**
+ * `--from <file>`: builds the tenant from an /onboard intake JSON using the SAME TypeScript module the
+ * browser form uses (src/lib/clinicOnboarding.ts, loaded via tsx — already a devDependency), so both
+ * paths produce identical files. Reception email/phone and approver details are NEVER written to config.json.
+ */
+export async function scaffoldClinicFromIntake(intakePath, { force = false } = {}, rootDir = process.cwd()) {
+  const absolute = path.resolve(rootDir, intakePath);
+  if (!fs.existsSync(absolute)) throw new Error(`Intake file not found: ${intakePath}`);
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(absolute, "utf-8"));
+  } catch {
+    throw new Error(`Intake file is not valid JSON: ${intakePath}`);
+  }
+
+  const { tsImport } = await import("tsx/esm/api");
+  const onboarding = await tsImport("../src/lib/clinicOnboarding.ts", import.meta.url);
+  let files;
+  try {
+    const submission = onboarding.parseClinicOnboardingInput(raw);
+    files = onboarding.buildClinicFilesFromOnboarding(submission);
+  } catch (err) {
+    if (err && Array.isArray(err.issues)) {
+      throw new Error(`Intake rejected:\n  - ${err.issues.join("\n  - ")}`);
+    }
+    throw err;
+  }
+
+  const outDir = path.join(rootDir, "src", "stores", files.slug);
+  if (fs.existsSync(outDir) && !force) {
+    throw new Error(`src/stores/${files.slug}/ already exists. Pass --force to overwrite.`);
+  }
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, "config.json"), JSON.stringify(files.config, null, 2) + "\n");
+  fs.writeFileSync(path.join(outDir, "catalog.json"), JSON.stringify(files.catalog, null, 2) + "\n");
+  return { outDir, ...files };
+}
+
+async function mainFromIntake(args) {
+  const { slug, config, catalog, setupReminders, warnings } = await scaffoldClinicFromIntake(args.from, {
+    force: args.force,
+  });
+  const bar = "!".repeat(78);
+  console.log(`✅ Scaffolded clinic "${config.storeName}" from ${args.from}`);
+  console.log(`   📁 Config:  src/stores/${slug}/config.json`);
+  console.log(`   📦 Catalog: src/stores/${slug}/catalog.json (${catalog.length} services)`);
+  console.log(`   🌐 Preview: http://localhost:3000/demo/${slug}  (clinic must review & approve here before go-live)`);
+
+  console.warn(`\n${bar}`);
+  if (catalog.length === 0) {
+    console.warn(
+      `WARNING: Fill src/stores/${slug}/catalog.json with this clinic's real services before sharing the link.`
+    );
+  }
+  console.warn(
+    `WARNING: humanHandoffPhone is a placeholder (+966500000000). Set the clinic's PUBLIC patient-facing number in src/stores/${slug}/config.json.`
+  );
+  for (const w of warnings) {
+    if (!w.startsWith("humanHandoffPhone") && !w.startsWith("catalog_empty")) console.warn(`WARNING: ${w}`);
+  }
+  console.warn(`${bar}\n`);
+
+  console.log("🔐 Setup reminders — do NOT commit these to GitHub (keep the intake JSON out of the repo):");
+  console.log(
+    `   RECEPTION_EMAIL (Apps Script → Project Settings → Script Properties): ${setupReminders.receptionEmail || "(not provided)"}`
+  );
+  console.log(`   receptionPhone (ops reference only): ${setupReminders.receptionPhone || "(not provided)"}`);
+  console.log(
+    `   WhatsApp mode: ${
+      setupReminders.whatsappMode === "coexistence"
+        ? "Coexistence (existing clinic number — app must be opened at least every 13 days)"
+        : "New SIM"
+    }\n`
+  );
+  printGoLive(slug);
+}
+
+/** `raddak-riyadh` -> `RADDAK_RIYADH` (must match src/lib/whatsappTenants.ts#normalizeEnvSlug). */
 export function normalizeEnvSlug(slug) {
   return String(slug).toUpperCase().replace(/[^A-Z0-9]/g, "_");
 }
@@ -141,10 +230,8 @@ const isDirectExecution =
   process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectExecution) {
-  try {
-    main();
-  } catch (err) {
+  main().catch((err) => {
     console.error("❌ Clinic scaffold failed:", err?.message || err);
     process.exit(1);
-  }
+  });
 }
