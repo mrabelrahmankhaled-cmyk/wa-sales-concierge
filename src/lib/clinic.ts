@@ -417,6 +417,9 @@ export function captureBookingRequest(
     timeSlot: slot,
     service: { code: service.code, name: service.name, price: service.price, currency: store.config.currency },
     branch,
+    // Validated fields kept structured for reception delivery (bookingNotifier). Never logged.
+    patientName: values.patientName,
+    phone: phone.normalized,
     summary,
     persisted: false,
     isDemo: isDemoStore(store.config),

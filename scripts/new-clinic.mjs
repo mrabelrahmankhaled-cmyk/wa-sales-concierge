@@ -108,6 +108,33 @@ function main() {
     console.warn("WARNING: humanHandoffPhone is a placeholder (+966500000000). Pass --phone or edit config.json.");
   }
   console.warn(`${bar}\n`);
+
+  const envSlug = normalizeEnvSlug(args.slug);
+  console.log("🚀 Go-live: add these Vercel environment variables (secrets stay OUT of config.json):");
+  for (const line of goLiveEnvVarNames(args.slug)) {
+    console.log(`   ${line}`);
+  }
+  console.log(
+    `   Route the number: set "whatsappPhoneNumberId" in src/stores/${args.slug}/config.json` +
+      ` or add it to WA_TENANTS_JSON. (<SLUG> for this clinic = ${envSlug})`
+  );
+  console.log("   Booking sheet setup: scripts/google-sheet-booking-webhook.gs (setup steps at the top).\n");
+}
+
+/** `rahb-riyadh` -> `RAHB_RIYADH` (must match src/lib/whatsappTenants.ts#normalizeEnvSlug). */
+export function normalizeEnvSlug(slug) {
+  return String(slug).toUpperCase().replace(/[^A-Z0-9]/g, "_");
+}
+
+/** Exact per-tenant env var names needed for go-live. */
+export function goLiveEnvVarNames(slug) {
+  const s = normalizeEnvSlug(slug);
+  return [
+    `WA_TOKEN_${s}=            # Meta Graph API access token for this clinic's number`,
+    `WA_APP_SECRET_${s}=       # Only if the clinic uses its OWN Meta App (else WHATSAPP_APP_SECRET)`,
+    `BOOKING_WEBHOOK_URL_${s}= # Apps Script web app /exec URL`,
+    `BOOKING_WEBHOOK_SECRET_${s}= # Same value as the script's WEBHOOK_SECRET property`,
+  ];
 }
 
 const isDirectExecution =

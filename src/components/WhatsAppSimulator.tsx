@@ -314,7 +314,11 @@ export default function WhatsAppSimulator({
       const data = await response.json().catch(() => null);
 
       if (!response.ok || !data?.reply) {
-        setErrorBanner("تعذر إرسال الرسالة حالياً، يرجى المحاولة بعد لحظات.");
+        setErrorBanner(
+          data?.reason === "message_too_long" && typeof data.error === "string"
+            ? data.error
+            : "تعذر إرسال الرسالة حالياً، يرجى المحاولة بعد لحظات."
+        );
         return;
       }
 

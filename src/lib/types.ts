@@ -65,6 +65,14 @@ export const StoreConfigSchema = z
     cancellationPolicy: z.string().min(1).optional(),
     /** Weekdays the clinic is closed (0 = Sunday ... 6 = Saturday, Asia/Riyadh). */
     closedWeekdays: z.array(z.number().int().min(0).max(6)).optional(),
+    /**
+     * NON-SECRET Meta WhatsApp `phone_number_id` routed to this tenant.
+     * Access tokens / app secrets are NEVER stored here — env vars only (see whatsappTenants.ts).
+     */
+    whatsappPhoneNumberId: z
+      .string()
+      .regex(/^\d{5,25}$/, "whatsappPhoneNumberId must be the numeric Meta phone_number_id")
+      .optional(),
   })
   .superRefine((cfg, ctx) => {
     if ((cfg.vertical ?? "ecommerce") === "ecommerce" && !cfg.shippingPolicy) {

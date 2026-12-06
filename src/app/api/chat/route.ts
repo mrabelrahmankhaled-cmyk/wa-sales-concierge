@@ -1,11 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  buildMessageTooLongReply,
   buildPoliteFallbackReply,
   clearSessionHistory,
+  exceedsMessageLimit,
+  MAX_MESSAGE_CHARS,
   MissingApiKeyError,
   runSalesAgent,
 } from "@/lib/agent";
+import { scheduleBackgroundTask } from "@/lib/backgroundTasks";
+import { notifyBookingFromAgentResult } from "@/lib/bookingNotifier";
+import { logSafe, safeErrorCode } from "@/lib/safeLog";
 import { loadStore, StoreNotFoundError } from "@/lib/store";
 
 const ChatRequestSchema = z.object({
@@ -35,12 +41,40 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ ok: true });
   }
 
+  // Reject oversized messages before touching the store or the model (anti-jailbreak / token burn).
+  if (exceedsMessageLimit(message)) {
+    return NextResponse.json(
+      {
+        error: buildMessageTooLongReply(),
+        reason: "message_too_long",
+        maxChars: MAX_MESSAGE_CHARS,
+      },
+      { status: 400 }
+    );
+  }
+
   try {
     const result = await runSalesAgent({
       storeSlug,
       sessionId,
       message,
+      channel: "web",
     });
+    if (result.booking) {
+      // Gated inside the notifier: live (non-demo) clinics only, and web turns only when
+      // ALLOW_WEB_BOOKING_NOTIFY=true. Runs after the response is sent.
+      const store = loadStore(storeSlug);
+      scheduleBackgroundTask(
+        () =>
+          notifyBookingFromAgentResult({
+            store,
+            result,
+            channel: "web",
+            conversationId: `web:${sessionId}`,
+          }),
+        "web_booking_notify"
+      );
+    }
     return NextResponse.json(result, { status: 200 });
   } catch (error) {
     if (error instanceof StoreNotFoundError) {
@@ -64,7 +98,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     const debugError = error instanceof Error ? error.message : String(error);
-    console.error("[/api/chat] Unexpected error:", debugError);
+    logSafe("error", "api_chat", { slug: storeSlug, status: "unexpected_error", errorCode: safeErrorCode(error) });
 
     return NextResponse.json(
       {

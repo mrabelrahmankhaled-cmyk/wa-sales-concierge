@@ -33,7 +33,7 @@ A clean, production-ready, multi-store **Zero-Hallucination AI WhatsApp Sales Co
 npm install
 
 # 2. Configure environment variables
-cp .env.example .env.local
+cp .env.example .env.local 
 # Edit .env.local and set GEMINI_API_KEY=your_key_here
 
 # 3. Start development server

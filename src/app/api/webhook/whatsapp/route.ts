@@ -1,8 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
+import { scheduleBackgroundTask } from "@/lib/backgroundTasks";
+import { logSafe } from "@/lib/safeLog";
 import {
+  extractWhatsAppMessages,
+  getWebhookDefaultDependencies,
   handleWhatsAppWebhookPost,
   WhatsAppWebhookPayloadSchema,
 } from "@/lib/whatsapp-webhook";
+import { checkWebhookSignature, selectAppSecretForSlug } from "@/lib/whatsappSecurity";
+
+/** Vercel / Next.js function ceiling; background AI work is budgeted to ~45s inside it. */
+export const maxDuration = 60;
 
 /**
  * GET /api/webhook/whatsapp
@@ -35,12 +43,29 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
 /**
  * POST /api/webhook/whatsapp
- * Receives incoming WhatsApp messages from Meta Cloud API
+ * Receives incoming WhatsApp messages from Meta Cloud API.
+ *
+ * 1. Reads the EXACT raw body and verifies `X-Hub-Signature-256` with the tenant's app secret
+ *    (`WA_APP_SECRET_<SLUG>` → `WHATSAPP_APP_SECRET`). Invalid → 401; no secret in production → 500.
+ * 2. Schedules all AI / Graph reply / booking work via Next.js `after()` and acks 200 immediately,
+ *    so Meta never times out or retries.
  */
 export async function POST(request: NextRequest): Promise<NextResponse> {
+  const rawBody = await request.text();
+
+  const check = checkWebhookSignature(rawBody, request.headers.get("x-hub-signature-256"));
+  if (!check.ok) {
+    logSafe(check.status === 500 ? "error" : "warn", "whatsapp_webhook", {
+      slug: check.candidateSlug,
+      status: check.status,
+      reason: check.error,
+    });
+    return NextResponse.json({ error: check.error }, { status: check.status });
+  }
+
   let payload: unknown;
   try {
-    payload = await request.json();
+    payload = JSON.parse(rawBody);
   } catch {
     return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
   }
@@ -50,14 +75,20 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: "Malformed webhook payload" }, { status: 400 });
   }
 
-  try {
-    const summary = await handleWhatsAppWebhookPost(parsed.data);
-    return NextResponse.json({ status: "ok", ...summary }, { status: 200 });
-  } catch (error) {
-    console.error("[WhatsApp Webhook] Processing error:", error);
-    return NextResponse.json(
-      { status: "error", message: "Internal processing error logged" },
-      { status: 200 }
+  const messageCount = extractWhatsAppMessages(parsed.data).length;
+  if (messageCount > 0) {
+    const verifiedSecret = check.secret;
+    const baseDeps = getWebhookDefaultDependencies();
+    scheduleBackgroundTask(
+      () =>
+        handleWhatsAppWebhookPost(parsed.data, {
+          ...baseDeps,
+          // Only tenants whose selected secret is the one that verified this payload may be processed.
+          allowedSlug: (slug) => verifiedSecret === null || selectAppSecretForSlug(slug) === verifiedSecret,
+        }),
+      "whatsapp_webhook_background"
     );
   }
+
+  return NextResponse.json({ status: "ok" }, { status: 200 });
 }

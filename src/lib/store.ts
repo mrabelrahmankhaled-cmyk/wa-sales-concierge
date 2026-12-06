@@ -49,6 +49,41 @@ export function listStoreSlugs(): string[] {
     .map((entry) => entry.name);
 }
 
+export class SecretInStoreConfigError extends Error {
+  constructor(slug: string, keys: string[]) {
+    super(
+      `src/stores/${slug}/config.json must not contain secrets (${keys.join(", ")}). ` +
+        "Move access tokens / app secrets to environment variables (WA_TOKEN_<SLUG>, WA_APP_SECRET_<SLUG>)."
+    );
+    this.name = "SecretInStoreConfigError";
+  }
+}
+
+const FORBIDDEN_CONFIG_KEYS = new Set(["accesstoken", "appsecret", "webhooksecret"]);
+const SECRET_LIKE_KEY = /(secret|token|apikey|api_key|password)$/i;
+
+/**
+ * Rejects secret material accidentally committed to a tenant `config.json` (checked recursively).
+ * Secrets must live exclusively in environment variables.
+ */
+export function assertNoSecretsInConfig(rawConfig: unknown, slug = "unknown"): void {
+  const offending: string[] = [];
+  const walk = (value: unknown, pathPrefix: string) => {
+    if (!value || typeof value !== "object") return;
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      const keyPath = pathPrefix ? `${pathPrefix}.${key}` : key;
+      if (FORBIDDEN_CONFIG_KEYS.has(key.toLowerCase()) || SECRET_LIKE_KEY.test(key)) {
+        offending.push(keyPath);
+      }
+      walk(child, keyPath);
+    }
+  };
+  walk(rawConfig, "");
+  if (offending.length > 0) {
+    throw new SecretInStoreConfigError(slug, offending);
+  }
+}
+
 /**
  * Loads and strictly validates `config.json` and `catalog.json` for a store slug.
  */
@@ -69,6 +104,7 @@ export function loadStore(slug: string, options?: { bypassCache?: boolean }): Lo
   const rawConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
   const rawCatalog = JSON.parse(fs.readFileSync(catalogPath, "utf-8"));
 
+  assertNoSecretsInConfig(rawConfig, cleanSlug);
   const config = StoreConfigSchema.parse(rawConfig);
   // Clinics may ship an empty catalog ([]) right after scaffolding; e-commerce stays strict.
   const catalog: Product[] = isClinicStore(config)
