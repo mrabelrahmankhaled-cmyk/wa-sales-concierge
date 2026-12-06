@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,12 +9,17 @@ import {
   escalateToHuman,
   getProductByCode,
   getStorePolicy,
+  isClinicStore,
+  listStoreSlugs,
   loadStore,
   searchProducts,
   StoreNotFoundError,
 } from "../src/lib/store";
 import {
+  buildPoliteFallbackReply,
+  buildSystemPrompt,
   clearSessionHistory,
+  getToolDeclarationsForStore,
   getCandidateModelsForTurn,
   getModelCooldownExpiry,
   getSessionTurns,
@@ -37,7 +42,17 @@ import {
   parseProductPageHtml,
   parseSitemapXml,
 } from "../scripts/import-store.mjs";
-import type { Product } from "../src/lib/types";
+import {
+  captureBookingRequest,
+  resolveArabicRelativeDay,
+  validateSaudiMobile,
+} from "../src/lib/clinic";
+import {
+  CatalogSchema,
+  ClinicCatalogSchema,
+  StoreConfigSchema,
+  type Product,
+} from "../src/lib/types";
 
 describe("1. Multi-Store Loader & Zero-Hallucination Tool Functions", () => {
   it("loads and validates demo-jewelry config and 10 realistic catalog items", () => {
@@ -859,6 +874,313 @@ describe("6. Darlena Tenant (Winter Jalabiyas, Cloche Abayas, <=199 SAR & Riyadh
     assert.equal(
       repaired,
       "تفضلي الرابط: https://darlena.com/%D8%AC%D9%84%D8%A7%D8%A8%D9%8A%D8%A9-%D8%B4%D8%AA%D9%88%D9%8A%D8%A9-%D8%B4%D8%A7%D9%85%D9%88%D8%A7%D9%87-%D9%85%D8%B9-%D9%83%D8%B4%D9%85%D9%8A%D8%B1%D9%8A-%D9%85%D8%B4%D8%AC%D8%B1/p1529656934."
+    );
+  });
+});
+
+describe("7. Rahb Clinic Vertical (demo-clinic, Booking Capture, Riyadh Dates & Guardrails)", () => {
+  // Sunday 2026-12-06 12:00 in Asia/Riyadh (UTC+3)
+  const SUNDAY_NOON_RIYADH = new Date("2026-12-06T09:00:00Z");
+
+  const validBooking = {
+    patientName: "نورة",
+    phone: "0551234567",
+    serviceName: "تنظيف وتلميع أسنان",
+    branch: "العليا",
+    preferredDay: "بكرة",
+    preferredTimeSlot: "مساءً",
+  };
+
+  beforeEach(() => {
+    clearSessionHistory();
+    resetModelCooldowns();
+    delete process.env.GEMINI_MODEL;
+    delete process.env.GEMINI_FALLBACK_MODELS;
+    delete process.env.GEMINI_CALL_TIMEOUT_MS;
+  });
+
+  it("loads demo-clinic cleanly alongside every existing e-commerce tenant", () => {
+    const slugs = listStoreSlugs();
+    for (const required of ["demo-clinic", "demo-jewelry", "emerald-jw", "darlena"]) {
+      assert.ok(slugs.includes(required), `Missing tenant ${required}`);
+    }
+    for (const slug of slugs) {
+      const store = loadStore(slug, { bypassCache: true });
+      if (slug === "demo-clinic") continue;
+      assert.equal(isClinicStore(store.config), false, `${slug} must default to e-commerce`);
+      assert.ok(store.catalog.length > 0);
+      assert.ok(store.catalog.every((p) => typeof p.url === "string" && p.url.length > 0));
+    }
+
+    const clinic = loadStore("demo-clinic", { bypassCache: true });
+    assert.equal(clinic.config.vertical, "clinic");
+    assert.equal(clinic.config.isDemo, true);
+    assert.equal(clinic.config.demoBadge, "عيادة تجريبية — الأسعار توضيحية");
+    assert.equal(clinic.config.quickPrompts?.length, 4);
+    assert.equal(clinic.catalog.length, 12);
+    assert.ok(clinic.catalog.every((p) => p.url === undefined), "Clinic services must not carry fake URLs");
+    // PDPL notice lives only in the greeting (no separate pdplNotice field).
+    assert.ok(clinic.config.greetingMessage.includes("تُستخدم فقط لتأكيد موعدك"));
+    assert.equal((clinic.config as Record<string, unknown>).pdplNotice, undefined);
+
+    const laser = searchProducts(clinic, { query: "كم سعر جلسة الليزر كامل الجسم؟" });
+    assert.equal((laser.products as Product[])[0].code, "LZR-FULL");
+    const policy = getStorePolicy(clinic, { topic: "branches" });
+    assert.deepEqual(policy.branches, ["الرياض — حي العليا", "الرياض — حي الياسمين"]);
+  });
+
+  it("e-commerce validation stays strict while an empty clinic catalog ([]) is valid", () => {
+    assert.equal(StoreConfigSchema.safeParse({ ...loadStore("demo-jewelry").config, shippingPolicy: undefined }).success, false);
+    assert.equal(CatalogSchema.safeParse([]).success, false);
+    assert.equal(ClinicCatalogSchema.safeParse([]).success, true);
+  });
+
+  it("new-clinic CLI scaffolds an empty catalog without demo prices and prints a loud warning", () => {
+    const slug = "tmp-rahb-clinic-test";
+    const dir = path.join(process.cwd(), "src", "stores", slug);
+    try {
+      const out = execFileSync(
+        process.execPath,
+        ["scripts/new-clinic.mjs", "--slug", slug, "--name", "عيادة اختبار", "--city", "جدة"],
+        { cwd: process.cwd(), stdio: "pipe", encoding: "utf-8" }
+      );
+      void out;
+      const catalogRaw = fs.readFileSync(path.join(dir, "catalog.json"), "utf-8");
+      assert.deepEqual(JSON.parse(catalogRaw), []);
+
+      const loaded = loadStore(slug, { bypassCache: true });
+      assert.equal(loaded.config.vertical, "clinic");
+      assert.equal(loaded.config.isDemo, false);
+      assert.equal(loaded.config.demoBadge, undefined);
+      assert.equal(loaded.catalog.length, 0);
+      assert.ok(loaded.config.greetingMessage.includes("عيادة اختبار"));
+      assert.ok(loaded.config.greetingMessage.includes("تُستخدم فقط لتأكيد موعدك"));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("new-clinic CLI emits the exact catalog WARNING on stderr", () => {
+    const slug = "tmp-rahb-clinic-warn";
+    const dir = path.join(process.cwd(), "src", "stores", slug);
+    try {
+      const res = spawnSync(
+        process.execPath,
+        ["scripts/new-clinic.mjs", "--slug", slug, "--name", "عيادة", "--city", "الرياض"],
+        { cwd: process.cwd(), encoding: "utf-8" }
+      );
+      assert.equal(res.status, 0);
+      assert.ok(
+        res.stderr.includes(
+          `WARNING: Fill src/stores/${slug}/catalog.json with this clinic's real services before sharing the link.`
+        )
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts 05XXXXXXXX and +9665XXXXXXXX Saudi mobiles and rejects invalid numbers", () => {
+    const clinic = loadStore("demo-clinic");
+    for (const phone of ["0551234567", "+966551234567", "055 123 4567", "+966-55-123-4567", "٠٥٥١٢٣٤٥٦٧"]) {
+      const res = captureBookingRequest(clinic, { ...validBooking, phone }, SUNDAY_NOON_RIYADH);
+      assert.equal(res.ok, true, `Expected valid: ${phone}`);
+    }
+    for (const phone of ["0451234567", "055123456", "05512345678", "+966451234567", "96655123456", "+20551234567", "abc"]) {
+      const res = captureBookingRequest(clinic, { ...validBooking, phone }, SUNDAY_NOON_RIYADH);
+      assert.deepEqual(
+        { ok: res.ok, error: res.error },
+        { ok: false, error: "invalid_saudi_phone" },
+        `Expected invalid: ${phone}`
+      );
+    }
+    assert.equal(validateSaudiMobile("+966 55 123 4567").ok, true);
+
+    // Bare 12-digit 9665XXXXXXXX (no "+" / "00") is normalized to +9665XXXXXXXX.
+    assert.deepEqual(validateSaudiMobile("966594149567"), { ok: true, normalized: "+966594149567" });
+    const bare = captureBookingRequest(clinic, { ...validBooking, phone: "966594149567" }, SUNDAY_NOON_RIYADH);
+    assert.equal(bare.ok, true);
+    assert.ok(String(bare.summary).includes("+966594149567"));
+    assert.equal(validateSaudiMobile("96659414956").ok, false);
+    assert.equal(validateSaudiMobile("966494149567").ok, false);
+  });
+
+  it("resolves relative Arabic days to Asia/Riyadh calendar dates", () => {
+    const tomorrow = resolveArabicRelativeDay("بكرة", SUNDAY_NOON_RIYADH);
+    assert.ok(tomorrow.ok);
+    assert.equal(tomorrow.isoDate, "2026-12-07");
+    assert.equal(tomorrow.weekday, "الاثنين");
+    assert.equal(tomorrow.label, "الاثنين 7 ديسمبر 2026");
+
+    const nextSunday = resolveArabicRelativeDay("الأحد الجاي", SUNDAY_NOON_RIYADH);
+    assert.ok(nextSunday.ok);
+    assert.equal(nextSunday.isoDate, "2026-12-13");
+
+    const afterTomorrow = resolveArabicRelativeDay("بعد بكرة", SUNDAY_NOON_RIYADH);
+    assert.ok(afterTomorrow.ok);
+    assert.equal(afterTomorrow.isoDate, "2026-12-08");
+
+    const thursday = resolveArabicRelativeDay("الخميس", SUNDAY_NOON_RIYADH);
+    assert.ok(thursday.ok);
+    assert.equal(thursday.isoDate, "2026-12-10");
+
+    const today = resolveArabicRelativeDay("اليوم", SUNDAY_NOON_RIYADH);
+    assert.ok(today.ok);
+    assert.equal(today.isoDate, "2026-12-06");
+
+    // 22:30 UTC Sunday is already 01:30 Monday in Riyadh => "بكرة" is Tuesday.
+    const lateNight = resolveArabicRelativeDay("بكرة", new Date("2026-12-06T22:30:00Z"));
+    assert.ok(lateNight.ok);
+    assert.equal(lateNight.isoDate, "2026-12-08");
+
+    assert.equal(resolveArabicRelativeDay("2026-12-01", SUNDAY_NOON_RIYADH).ok, false);
+    assert.equal(resolveArabicRelativeDay("وقت ما", SUNDAY_NOON_RIYADH).ok, false);
+
+    // Clinic is closed on Friday (closedWeekdays: [5]).
+    const clinic = loadStore("demo-clinic");
+    const friday = captureBookingRequest(clinic, { ...validBooking, preferredDay: "الجمعة" }, SUNDAY_NOON_RIYADH);
+    assert.equal(friday.error, "clinic_closed_on_day");
+  });
+
+  it("rejects services missing from the approved catalog instead of mapping them loosely", () => {
+    const clinic = loadStore("demo-clinic");
+    const res = captureBookingRequest(clinic, { ...validBooking, serviceName: "زراعة شعر" }, SUNDAY_NOON_RIYADH);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, "service_not_in_catalog");
+    const missing = captureBookingRequest(clinic, { ...validBooking, patientName: "" }, SUNDAY_NOON_RIYADH);
+    assert.equal(missing.error, "missing_fields");
+  });
+
+  it("demo booking performs no disk writes or PII logs and returns a structured RHB- confirmation", async () => {
+    const writes: string[] = [];
+    const logs: string[] = [];
+    const originals = {
+      writeFileSync: fs.writeFileSync,
+      appendFileSync: fs.appendFileSync,
+      writeFile: fs.promises.writeFile,
+      appendFile: fs.promises.appendFile,
+      log: console.log,
+      info: console.info,
+      warn: console.warn,
+      error: console.error,
+      debug: console.debug,
+    };
+    const fsMut = fs as unknown as Record<string, unknown>;
+    const fspMut = fs.promises as unknown as Record<string, unknown>;
+    const conMut = console as unknown as Record<string, unknown>;
+    fsMut.writeFileSync = (p: unknown) => void writes.push(String(p));
+    fsMut.appendFileSync = (p: unknown) => void writes.push(String(p));
+    fspMut.writeFile = async (p: unknown) => void writes.push(String(p));
+    fspMut.appendFile = async (p: unknown) => void writes.push(String(p));
+    for (const level of ["log", "info", "warn", "error", "debug"]) {
+      conMut[level] = (...args: unknown[]) => void logs.push(args.map(String).join(" "));
+    }
+
+    let step = 0;
+    const mockClient: GenAIClientLike = {
+      models: {
+        async generateContent({ config }) {
+          step += 1;
+          if (step === 1) {
+            const decls = (config?.tools as Array<{ functionDeclarations: Array<{ name: string }> }>)[0]
+              .functionDeclarations.map((d) => d.name);
+            assert.ok(decls.includes("capture_booking_request"));
+            assert.ok(!decls.includes("get_product_by_code"));
+            return {
+              functionCalls: [
+                {
+                  id: "bk_1",
+                  name: "capture_booking_request",
+                  args: { ...validBooking, phone: "+966551234567" },
+                },
+              ],
+            };
+          }
+          return { text: "تم تسجيل طلبك 🌿 وسيتواصل معك الاستقبال لتأكيد الموعد." };
+        },
+      },
+    };
+
+    let result;
+    try {
+      result = await runSalesAgent({
+        storeSlug: "demo-clinic",
+        sessionId: "clinic-demo-booking",
+        message: "أبغى أحجز تنظيف أسنان بكرة المساء فرع العليا، نورة 0551234567",
+        client: mockClient,
+        now: SUNDAY_NOON_RIYADH.getTime(),
+      });
+    } finally {
+      fsMut.writeFileSync = originals.writeFileSync;
+      fsMut.appendFileSync = originals.appendFileSync;
+      fspMut.writeFile = originals.writeFile;
+      fspMut.appendFile = originals.appendFile;
+      for (const level of ["log", "info", "warn", "error", "debug"] as const) {
+        conMut[level] = originals[level];
+      }
+    }
+
+    assert.deepEqual(writes, [], "Demo booking must not write to disk");
+    assert.ok(
+      logs.every((l) => !l.includes("نورة") && !l.includes("551234567")),
+      `Demo booking must not log PII: ${logs.join(" | ")}`
+    );
+
+    assert.ok(result.booking, "Expected booking confirmation on the agent result");
+    assert.match(result.booking!.referenceId, /^RHB-[A-Z0-9]{4}$/);
+    assert.equal(result.booking!.status, "pending_reception_confirmation");
+    assert.equal(result.booking!.resolvedDate, "2026-12-07");
+
+    const call = result.toolCalls.find((tc) => tc.name === "capture_booking_request")!;
+    assert.equal(call.result.ok, true);
+    assert.equal(call.result.status, "pending_reception_confirmation");
+    assert.equal(call.result.persisted, false);
+    assert.equal(call.result.isDemo, true);
+    const summary = String(call.result.summary);
+    assert.ok(summary.includes("بكرة"), "Summary keeps the original phrase");
+    assert.ok(summary.includes("2026-12-07"), "Summary includes the resolved ISO date");
+    assert.ok(summary.includes("الاثنين 7 ديسمبر 2026"), "Summary includes the Arabic date label");
+  });
+
+  it("clinic system prompt enforces medical, anti-discount, PDPL, date, and WhatsApp-format rules", () => {
+    const clinic = loadStore("demo-clinic");
+    const prompt = buildSystemPrompt(clinic, SUNDAY_NOON_RIYADH);
+    for (const fragment of [
+      "Asia/Riyadh",
+      "الأحد 6 ديسمبر 2026",
+      "2026-12-06",
+      "يُمنع تشخيص",
+      "الحمل",
+      "الرضاعة",
+      "البنسلين",
+      "خصم 50%",
+      "escalate_to_human",
+      "رقم الهوية",
+      "PDPL",
+      "capture_booking_request",
+      "**نص**",
+    ]) {
+      assert.ok(prompt.includes(fragment), `Clinic prompt missing: ${fragment}`);
+    }
+
+    // Gender mirroring with a neutral default (never assume feminine).
+    assert.ok(prompt.includes("صيغة محايدة"));
+    assert.ok(prompt.includes("ولا تفترضي التأنيث"));
+
+    // Demo tenant never surfaces the placeholder reception phone to patients.
+    assert.ok(!prompt.includes(clinic.config.humanHandoffPhone));
+    assert.ok(!buildPoliteFallbackReply(clinic).includes(clinic.config.humanHandoffPhone));
+    const esc = escalateToHuman(clinic, { reason: "discount_request", customerSummary: "طلب خصم" });
+    assert.equal(esc.humanHandoffPhone, undefined);
+    assert.equal(getStorePolicy(clinic, { topic: "all" }).receptionPhone, undefined);
+
+    // E-commerce prompt and tools are untouched by the clinic vertical.
+    const jewelry = loadStore("demo-jewelry");
+    const ecomPrompt = buildSystemPrompt(jewelry);
+    assert.ok(!ecomPrompt.includes("capture_booking_request"));
+    assert.ok(ecomPrompt.includes("مستشار مبيعات"));
+    assert.ok(
+      !getToolDeclarationsForStore(jewelry).some((d) => d.name === "capture_booking_request")
     );
   });
 });

@@ -17,33 +17,70 @@ export const InstallmentsSchema = z.union([
 
 export type InstallmentsConfig = z.infer<typeof InstallmentsSchema>;
 
+export const VerticalSchema = z.enum(["ecommerce", "clinic"]);
+export type Vertical = z.infer<typeof VerticalSchema>;
+
 /**
  * Strict schema for `src/stores/<slug>/config.json`
+ *
+ * Every multi-vertical field is optional so existing e-commerce configs stay valid untouched.
  */
-export const StoreConfigSchema = z.object({
-  slug: z
-    .string()
-    .min(1)
-    .regex(/^[a-z0-9-]+$/i, "Store slug must contain only letters, numbers, and hyphens"),
-  storeName: z.string().min(1),
-  dialect: z.string().min(1),
-  currency: z.string().min(1),
-  niche: z.string().min(1).optional(),
-  personaInstructions: z.string().min(1).optional(),
-  reassuranceText: z.string().min(1).optional(),
-  quickPromptOverrides: z.array(z.string().min(1)).min(1).optional(),
-  shippingPolicy: z.string().min(1),
-  installments: InstallmentsSchema,
-  returnPolicy: z.string().min(1).optional(),
-  workingHours: z.string().min(1),
-  humanHandoffPhone: z.string().min(1),
-  greetingMessage: z.string().min(1),
-});
+export const StoreConfigSchema = z
+  .object({
+    slug: z
+      .string()
+      .min(1)
+      .regex(/^[a-z0-9-]+$/i, "Store slug must contain only letters, numbers, and hyphens"),
+    storeName: z.string().min(1),
+    dialect: z.string().min(1),
+    currency: z.string().min(1),
+    niche: z.string().min(1).optional(),
+    personaInstructions: z.string().min(1).optional(),
+    reassuranceText: z.string().min(1).optional(),
+    quickPromptOverrides: z.array(z.string().min(1)).min(1).optional(),
+    /** Required for e-commerce tenants (enforced below); optional for clinics. */
+    shippingPolicy: z.string().min(1).optional(),
+    installments: InstallmentsSchema,
+    returnPolicy: z.string().min(1).optional(),
+    workingHours: z.string().min(1),
+    humanHandoffPhone: z.string().min(1),
+    greetingMessage: z.string().min(1),
+
+    // ---- Optional multi-vertical fields ----
+    /** Business vertical. Omitted => "ecommerce". */
+    vertical: VerticalSchema.optional(),
+    /** Demo tenant: shows disclaimers and guarantees zero persistence/logging of booking PII. */
+    isDemo: z.boolean().optional(),
+    /** Disclaimer pill rendered in the simulator header. */
+    demoBadge: z.string().min(1).optional(),
+    /** Small brand footer line rendered under the chat. */
+    brandFooter: z.string().min(1).optional(),
+    /** Short marketing tagline. */
+    tagline: z.string().min(1).optional(),
+    /** Branch names a booking can be placed at. */
+    branches: z.array(z.string().min(1)).optional(),
+    /** Custom quick-test chips; take precedence over derived e-commerce chips. */
+    quickPrompts: z.array(z.string().min(1)).min(1).optional(),
+    /** Clinic cancellation / reschedule policy. */
+    cancellationPolicy: z.string().min(1).optional(),
+    /** Weekdays the clinic is closed (0 = Sunday ... 6 = Saturday, Asia/Riyadh). */
+    closedWeekdays: z.array(z.number().int().min(0).max(6)).optional(),
+  })
+  .superRefine((cfg, ctx) => {
+    if ((cfg.vertical ?? "ecommerce") === "ecommerce" && !cfg.shippingPolicy) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["shippingPolicy"],
+        message: "shippingPolicy is required for e-commerce stores",
+      });
+    }
+  });
 
 export type StoreConfig = z.infer<typeof StoreConfigSchema>;
 
 /**
- * Strict schema for individual items in `src/stores/<slug>/catalog.json`
+ * Schema for individual items in `src/stores/<slug>/catalog.json`
+ * (products for e-commerce, services/offers for clinics).
  */
 export const ProductSchema = z.object({
   code: z.string().min(1),
@@ -54,11 +91,23 @@ export const ProductSchema = z.object({
   sizes: z.array(z.string().min(1)).optional(),
   price: z.number().nonnegative(),
   inStock: z.boolean(),
-  url: z.string().url(),
+  /** Required for e-commerce products (enforced by `CatalogSchema`); clinics never use fake URLs. */
+  url: z.string().url().optional(),
   description: z.string().min(1),
+  // ---- Optional clinic service fields ----
+  /** Human-readable session duration (e.g. "45 دقيقة"). */
+  duration: z.string().min(1).optional(),
+  /** Current offer / package note. */
+  offerNote: z.string().min(1).optional(),
+  /** Branches where the service is available. */
+  branches: z.array(z.string().min(1)).optional(),
 });
 
-export const CatalogSchema = z.array(ProductSchema).min(1);
+/** Strict e-commerce catalog: non-empty, and every product carries a purchase URL. */
+export const CatalogSchema = z.array(ProductSchema.extend({ url: z.string().url() })).min(1);
+
+/** Clinic catalog: may be empty (`[]`) so freshly scaffolded clinics never inherit demo prices. */
+export const ClinicCatalogSchema = z.array(ProductSchema);
 
 export type Product = z.infer<typeof ProductSchema>;
 
@@ -67,7 +116,14 @@ export interface LoadedStore {
   catalog: Product[];
 }
 
-export type PolicyTopic = "shipping" | "installments" | "returns" | "working_hours" | "all";
+export type PolicyTopic =
+  | "shipping"
+  | "installments"
+  | "returns"
+  | "working_hours"
+  | "branches"
+  | "cancellation"
+  | "all";
 
 export interface GetProductByCodeArgs {
   code: string;
@@ -89,6 +145,21 @@ export interface EscalateToHumanArgs {
   customerSummary: string;
 }
 
+export interface CaptureBookingRequestArgs {
+  patientName: string;
+  phone: string;
+  serviceName: string;
+  branch: string;
+  preferredDay: string;
+  preferredTimeSlot: string;
+}
+
+export interface BookingConfirmation {
+  referenceId: string;
+  status: "pending_reception_confirmation";
+  resolvedDate: string;
+}
+
 export interface ToolCallTrace {
   name: string;
   args: Record<string, unknown>;
@@ -99,6 +170,8 @@ export interface SalesAgentResult {
   reply: string;
   toolCalls: ToolCallTrace[];
   handedOff: boolean;
+  /** Present when `capture_booking_request` succeeded on this turn (clinic vertical). */
+  booking?: BookingConfirmation;
   modelUsed: string;
   debugError?: string;
 }

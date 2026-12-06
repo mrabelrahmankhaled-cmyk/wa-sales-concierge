@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   CatalogSchema,
+  ClinicCatalogSchema,
   type EscalateToHumanArgs,
   type GetProductByCodeArgs,
   type GetStorePolicyArgs,
@@ -69,11 +70,24 @@ export function loadStore(slug: string, options?: { bypassCache?: boolean }): Lo
   const rawCatalog = JSON.parse(fs.readFileSync(catalogPath, "utf-8"));
 
   const config = StoreConfigSchema.parse(rawConfig);
-  const catalog = CatalogSchema.parse(rawCatalog);
+  // Clinics may ship an empty catalog ([]) right after scaffolding; e-commerce stays strict.
+  const catalog: Product[] = isClinicStore(config)
+    ? ClinicCatalogSchema.parse(rawCatalog)
+    : CatalogSchema.parse(rawCatalog);
 
   const loaded: LoadedStore = { config, catalog };
   storeCache.set(cleanSlug, loaded);
   return loaded;
+}
+
+/** Returns true when the tenant runs the clinic vertical. Omitted vertical => e-commerce. */
+export function isClinicStore(config: Pick<StoreConfig, "vertical">): boolean {
+  return config.vertical === "clinic";
+}
+
+/** Demo tenants never persist or log booking PII. */
+export function isDemoStore(config: Pick<StoreConfig, "isDemo" | "slug">): boolean {
+  return config.isDemo === true || config.slug.toLowerCase().startsWith("demo-");
 }
 
 /**
@@ -88,7 +102,7 @@ export function normalizeSearchText(input: string): string {
     .replace(/ى/g, "ي")
     .replace(/ؤ/g, "و")
     .replace(/ئ/g, "ي")
-    .replace(/[()[\]{}،,.;:!?'"«»\-_/\\]+/g, " ")
+    .replace(/[()[\]{}،؛؟,.;:!?'"«»\-_/\\]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -112,9 +126,19 @@ const SYNONYM_GROUPS: string[][] = [
   ["21k", "21", "عيار 21"],
   ["18k", "18", "عيار 18"],
   ["24k", "24", "عيار 24"],
+  // Clinic services (beauty, dermatology & dental)
+  ["ليزر", "الليزر", "laser"],
+  ["فيلر", "فلر", "filler"],
+  ["بوتوكس", "botox"],
+  ["هيدرافيشل", "هايدرافيشل", "هيدرا", "hydrafacial"],
+  ["اسنان", "الاسنان", "dental", "teeth"],
+  ["تبييض", "whitening"],
+  ["تقشير", "peel", "peeling"],
+  ["نضاره", "skin booster", "سكين بوستر"],
+  ["كشف", "استشاره", "consultation"],
 ];
 
-function expandTokenVariants(token: string): string[] {
+export function expandTokenVariants(token: string): string[] {
   const norm = normalizeSearchText(token);
   if (!norm) return [];
   const variants = new Set<string>([norm]);
@@ -271,6 +295,7 @@ export function searchProducts(
             product.karat ?? "",
             (product.sizes ?? []).join(" "),
             product.description,
+            product.offerNote ?? "",
           ].join(" ")
         );
 
@@ -365,6 +390,10 @@ export function getStorePolicy(
   const rawTopic = (args.topic ?? "all").toLowerCase().trim();
   const { config } = store;
 
+  if (isClinicStore(config)) {
+    return getClinicPolicy(store, rawTopic);
+  }
+
   if (
     rawTopic === "shipping" ||
     rawTopic.includes("شحن") ||
@@ -437,6 +466,58 @@ export function getStorePolicy(
   };
 }
 
+const CLINIC_CANCELLATION_FALLBACK =
+  "لإلغاء الموعد أو تعديله يرجى التواصل مع الاستقبال قبل الموعد بوقت كافٍ.";
+
+/**
+ * Clinic variant of `get_store_policy`: branches, working hours, Tabby/Tamara, cancellation/reschedule.
+ */
+function getClinicPolicy(store: LoadedStore, rawTopic: string): Record<string, unknown> {
+  const { config } = store;
+  const base = { topic: rawTopic, clinicName: config.storeName };
+
+  if (rawTopic === "branches" || rawTopic.includes("فرع") || rawTopic.includes("فروع") || rawTopic.includes("موقع")) {
+    return { ...base, topic: "branches", branches: config.branches ?? [] };
+  }
+  if (
+    rawTopic === "installments" ||
+    rawTopic.includes("تقسيط") ||
+    rawTopic.includes("تابي") ||
+    rawTopic.includes("تمارا") ||
+    rawTopic.includes("tabby") ||
+    rawTopic.includes("tamara")
+  ) {
+    return { ...base, topic: "installments", currency: config.currency, installments: config.installments };
+  }
+  if (
+    rawTopic === "cancellation" ||
+    rawTopic === "returns" ||
+    rawTopic.includes("الغاء") ||
+    rawTopic.includes("إلغاء") ||
+    rawTopic.includes("تأجيل") ||
+    rawTopic.includes("تعديل")
+  ) {
+    return {
+      ...base,
+      topic: "cancellation",
+      cancellationPolicy: config.cancellationPolicy ?? CLINIC_CANCELLATION_FALLBACK,
+    };
+  }
+  if (rawTopic === "working_hours" || rawTopic.includes("دوام") || rawTopic.includes("ساعات") || rawTopic.includes("hours")) {
+    return { ...base, topic: "working_hours", workingHours: config.workingHours };
+  }
+  return {
+    ...base,
+    topic: "all",
+    currency: config.currency,
+    branches: config.branches ?? [],
+    workingHours: config.workingHours,
+    installments: config.installments,
+    cancellationPolicy: config.cancellationPolicy ?? CLINIC_CANCELLATION_FALLBACK,
+    ...(isDemoStore(config) ? {} : { receptionPhone: config.humanHandoffPhone }),
+  };
+}
+
 /**
  * Tool 4: `escalate_to_human`
  * Flags the conversation for a human sales rep.
@@ -448,10 +529,15 @@ export function escalateToHuman(
   return {
     escalated: true,
     storeName: store.config.storeName,
-    humanHandoffPhone: store.config.humanHandoffPhone,
+    // Demo clinics use a placeholder number that must never be surfaced to patients.
+    ...(isClinicStore(store.config) && isDemoStore(store.config)
+      ? { demoNote: "نسخة تجريبية: لا تذكر أي رقم هاتف للاستقبال." }
+      : { humanHandoffPhone: store.config.humanHandoffPhone }),
     workingHours: store.config.workingHours,
     reason: args.reason,
     customerSummary: args.customerSummary,
-    note: "تم تسجيل طلب التحويل لمستشار المبيعات المختص وسيتواصل مع العميل مباشرة.",
+    note: isClinicStore(store.config)
+      ? "تم تحويل الطلب لموظفة الاستقبال وستتواصل مع العميل مباشرة."
+      : "تم تسجيل طلب التحويل لمستشار المبيعات المختص وسيتواصل مع العميل مباشرة.",
   };
 }

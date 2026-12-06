@@ -10,6 +10,7 @@ interface ChatMessage {
   timestamp: string;
   toolCalls?: ToolCallTrace[];
   handedOff?: boolean;
+  booking?: { referenceId: string; resolvedDate: string };
   modelUsed?: string;
   debugError?: string;
 }
@@ -24,6 +25,11 @@ interface WhatsAppSimulatorProps {
   quickPrompts: string[];
   showInspector?: boolean;
   initialApiKeyMissing: boolean;
+  vertical?: "ecommerce" | "clinic";
+  /** Demo tenants hide the placeholder reception phone. */
+  isDemo?: boolean;
+  demoBadge?: string;
+  brandFooter?: string;
 }
 
 function formatCurrentTime(): string {
@@ -150,7 +156,12 @@ export default function WhatsAppSimulator({
   quickPrompts,
   showInspector = false,
   initialApiKeyMissing,
+  vertical = "ecommerce",
+  isDemo = false,
+  demoBadge,
+  brandFooter,
 }: WhatsAppSimulatorProps) {
+  const isClinic = vertical === "clinic";
   const [sessionId, setSessionId] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -324,6 +335,13 @@ export default function WhatsAppSimulator({
         timestamp: formatCurrentTime(),
         toolCalls: Array.isArray(data.toolCalls) ? data.toolCalls : [],
         handedOff: Boolean(data.handedOff),
+        booking:
+          data.booking && typeof data.booking.referenceId === "string"
+            ? {
+                referenceId: String(data.booking.referenceId),
+                resolvedDate: String(data.booking.resolvedDate ?? ""),
+              }
+            : undefined,
         modelUsed: typeof data.modelUsed === "string" ? data.modelUsed : undefined,
         debugError: typeof data.debugError === "string" ? data.debugError : undefined,
       };
@@ -411,8 +429,8 @@ export default function WhatsAppSimulator({
       {/* Main Container (Mobile-first WhatsApp frame + optional Collapsible Developer Inspector) */}
       <div
         className={`w-full flex-1 min-h-0 md:flex-initial ${isInspectorVisible
-            ? "max-w-5xl flex flex-col lg:grid lg:grid-cols-[1fr_400px] gap-2 md:gap-4"
-            : "max-w-md"
+          ? "max-w-5xl flex flex-col lg:grid lg:grid-cols-[1fr_400px] gap-2 md:gap-4"
+          : "max-w-md"
           }`}
       >
         {/* WhatsApp Phone Frame */}
@@ -425,7 +443,7 @@ export default function WhatsAppSimulator({
             <div className="flex items-center gap-3 min-w-0">
               <div className="relative shrink-0">
                 <div className="w-10 h-10 rounded-full bg-gradient-to-br from-amber-200 via-yellow-400 to-amber-600 text-slate-900 font-bold flex items-center justify-center text-base shadow-inner">
-                  ✨
+                  {isClinic ? "🌿" : "✨"}
                 </div>
                 <span
                   className="absolute bottom-0 left-0 w-3 h-3 rounded-full bg-[#25d366] ring-2 ring-[#075e54]"
@@ -439,10 +457,22 @@ export default function WhatsAppSimulator({
                   <span className="shrink-0 text-[10px] font-semibold bg-emerald-400/20 border border-emerald-300/40 text-emerald-100 px-2 py-0.5 rounded-full">
                     تجربة تفاعلية
                   </span>
+                  {demoBadge && (
+                    <span
+                      className="shrink-0 text-[10px] font-semibold bg-amber-300/20 border border-amber-200/50 text-amber-50 px-2 py-0.5 rounded-full"
+                      title={demoBadge}
+                    >
+                      {demoBadge}
+                    </span>
+                  )}
                 </div>
                 <p className="text-[11px] text-emerald-100/90 flex items-center gap-1.5">
                   <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#25d366]" />
-                  <span>متصل الآن • مستشار المبيعات الذكي ({catalogCount} قطع)</span>
+                  <span>
+                    {isClinic
+                      ? `متصل الآن • موظفة الحجوزات الذكية (${catalogCount} خدمة)`
+                      : `متصل الآن • مستشار المبيعات الذكي (${catalogCount} قطع)`}
+                  </span>
                 </p>
               </div>
             </div>
@@ -453,8 +483,8 @@ export default function WhatsAppSimulator({
                   type="button"
                   onClick={() => setInspectorOpen((v) => !v)}
                   className={`text-[11px] px-2.5 py-1.5 rounded-lg border transition cursor-pointer ${inspectorOpen
-                      ? "bg-white text-[#075e54] border-white font-semibold"
-                      : "bg-white/10 hover:bg-white/20 text-white/90 border-white/20"
+                    ? "bg-white text-[#075e54] border-white font-semibold"
+                    : "bg-white/10 hover:bg-white/20 text-white/90 border-white/20"
                     }`}
                   title="فاحص الأدوات للمطورين (Zero-Hallucination Inspector)"
                 >
@@ -478,11 +508,15 @@ export default function WhatsAppSimulator({
             <div className="bg-amber-100 border-b border-amber-300 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-950 shrink-0">
               <div className="flex items-center gap-2 font-semibold">
                 <span>👤</span>
-                <span>تم تحويل المحادثة لموظف المبيعات</span>
+                <span>{isClinic ? "تم تحويل المحادثة للاستقبال" : "تم تحويل المحادثة لموظف المبيعات"}</span>
               </div>
-              <span className="font-mono text-[11px] text-amber-900" dir="ltr">
-                {humanHandoffPhone}
-              </span>
+              {isDemo ? (
+                <span className="text-[11px] text-amber-900">(نسخة تجريبية)</span>
+              ) : (
+                <span className="font-mono text-[11px] text-amber-900" dir="ltr">
+                  {humanHandoffPhone}
+                </span>
+              )}
             </div>
           )}
 
@@ -508,8 +542,8 @@ export default function WhatsAppSimulator({
                 >
                   <div
                     className={`relative max-w-[85%] rounded-2xl px-3.5 py-2.5 shadow-xs text-sm leading-relaxed ${isUser
-                        ? "bg-[#d9fdd3] text-slate-900 rounded-tr-xs"
-                        : "bg-white text-slate-900 rounded-tl-xs"
+                      ? "bg-[#d9fdd3] text-slate-900 rounded-tr-xs"
+                      : "bg-white text-slate-900 rounded-tl-xs"
                       }`}
                   >
                     <div className="whitespace-pre-wrap break-words">
@@ -520,7 +554,20 @@ export default function WhatsAppSimulator({
                     {msg.handedOff && (
                       <div className="mt-2.5 pt-2 border-t border-amber-200 flex items-center gap-1.5 text-xs font-semibold text-amber-800 bg-amber-50 px-2.5 py-1.5 rounded-lg">
                         <span>🙋‍♂️</span>
-                        <span>تم تحويل المحادثة لموظف المبيعات</span>
+                        <span>{isClinic ? "تم تحويل المحادثة للاستقبال" : "تم تحويل المحادثة لموظف المبيعات"}</span>
+                      </div>
+                    )}
+
+                    {/* Booking captured badge (clinic vertical) */}
+                    {msg.booking && (
+                      <div className="mt-2.5 pt-2 border-t border-emerald-200 flex items-center gap-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-1.5 rounded-lg">
+                        <span>📅</span>
+                        <span>
+                          تم تسجيل طلب الحجز وإرساله للاستقبال — رقم المرجع{" "}
+                          <span dir="ltr" className="font-mono">
+                            {msg.booking.referenceId}
+                          </span>
+                        </span>
                       </div>
                     )}
 
@@ -546,7 +593,7 @@ export default function WhatsAppSimulator({
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:150ms]" />
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:300ms]" />
                   </span>
-                  <span>جاري التحقق من الكتالوج والرد...</span>
+                  <span>{isClinic ? "جاري التحقق من خدمات العيادة والرد..." : "جاري التحقق من الكتالوج والرد..."}</span>
                 </div>
               </div>
             )}
@@ -639,6 +686,12 @@ export default function WhatsAppSimulator({
               </svg>
             </button>
           </form>
+
+          {brandFooter && (
+            <div className="bg-[#f0f2f5] text-center text-[10px] text-slate-500 pb-1.5 shrink-0">
+              {brandFooter}
+            </div>
+          )}
         </div>
 
         {/* Collapsible Developer Inspector Panel (only shown when ?debug=1 or ?inspector=1) */}

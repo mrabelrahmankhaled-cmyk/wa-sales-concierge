@@ -5,14 +5,21 @@ import {
   type FunctionDeclaration,
   type Part,
 } from "@google/genai";
+import { captureBookingRequest, describeRiyadhToday } from "./clinic";
 import {
   escalateToHuman,
   getProductByCode,
   getStorePolicy,
+  isClinicStore,
   loadStore,
   searchProducts,
 } from "./store";
-import type { LoadedStore, SalesAgentResult, ToolCallTrace } from "./types";
+import type {
+  BookingConfirmation,
+  LoadedStore,
+  SalesAgentResult,
+  ToolCallTrace,
+} from "./types";
 
 export const SESSION_TTL_MS = 30 * 60 * 1000; // 30 minutes
 export const MAX_SESSION_TURNS = 12;
@@ -422,7 +429,155 @@ export const SALES_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   },
 ];
 
-export function buildSystemPrompt(store: LoadedStore): string {
+/**
+ * Clinic vertical tools: services/offers lookup, clinic policy, reception handoff, and booking capture.
+ */
+export const CLINIC_TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  {
+    name: "search_products",
+    description:
+      "Search the clinic's APPROVED services & offers list (catalog.json) by Arabic/English keywords (e.g. 'ليزر', 'فيلر', 'تنظيف أسنان', 'هيدرافيشل'). Returns exact SAR prices, offer notes, durations, and branch availability. MUST be called before stating any price, offer, duration, or whether a service exists.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: "Arabic or English service keywords, e.g. 'ليزر جسم كامل', 'فيلر شفايف', 'تبييض أسنان'.",
+        },
+        maxPrice: {
+          type: Type.NUMBER,
+          description: "Optional maximum price in SAR.",
+        },
+        category: {
+          type: Type.STRING,
+          description: "Optional category filter, e.g. 'طب الأسنان', 'حقن تجميلية', 'العناية بالبشرة'.",
+        },
+      },
+    },
+  },
+  {
+    name: "get_store_policy",
+    description:
+      "Retrieve official clinic info from config.json: branches, working hours, Tabby/Tamara installments, and cancellation/reschedule policy. MUST be called before answering any of these.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        topic: {
+          type: Type.STRING,
+          enum: ["branches", "working_hours", "installments", "cancellation", "all"],
+          description: "Requested topic.",
+        },
+      },
+      required: ["topic"],
+    },
+  },
+  {
+    name: "escalate_to_human",
+    description:
+      "Transfer the conversation to the clinic reception. Call for discount/price negotiation requests, services not in the approved list, medical-suitability questions the patient wants answered by staff, complaints, or anything outside the booking assistant's scope.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        reason: {
+          type: Type.STRING,
+          description: "Short reason, e.g. 'discount_request', 'not_in_catalog', 'medical_question', 'complaint'.",
+        },
+        customerSummary: {
+          type: Type.STRING,
+          description:
+            "Concise Arabic summary of the request for reception. Do NOT include national ID or medical history.",
+        },
+      },
+      required: ["reason", "customerSummary"],
+    },
+  },
+  {
+    name: "capture_booking_request",
+    description:
+      "Register a booking request for reception confirmation. Call ONLY once all 6 fields are collected from the patient. Returns { ok: true, referenceId, resolvedDate, summary } or { ok: false, error } (e.g. 'invalid_saudi_phone', 'missing_fields', 'service_not_in_catalog', 'invalid_branch', 'unresolved_preferred_day', 'clinic_closed_on_day', 'invalid_time_slot') — on error, politely ask the patient to correct only that field.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        patientName: { type: Type.STRING, description: "Patient's name as given." },
+        phone: {
+          type: Type.STRING,
+          description: "Saudi mobile number exactly as given (05XXXXXXXX or +9665XXXXXXXX).",
+        },
+        serviceName: {
+          type: Type.STRING,
+          description: "Service name exactly as returned by search_products.",
+        },
+        branch: { type: Type.STRING, description: "One of the clinic branches." },
+        preferredDay: {
+          type: Type.STRING,
+          description:
+            "The patient's preferred day exactly as they said it (e.g. 'بكرة', 'بعد بكرة', 'الأحد الجاي') or a YYYY-MM-DD date.",
+        },
+        preferredTimeSlot: {
+          type: Type.STRING,
+          description: "'صباحاً' or 'مساءً'.",
+        },
+      },
+      required: ["patientName", "phone", "serviceName", "branch", "preferredDay", "preferredTimeSlot"],
+    },
+  },
+];
+
+export function getToolDeclarationsForStore(store: LoadedStore): FunctionDeclaration[] {
+  return isClinicStore(store.config) ? CLINIC_TOOL_DECLARATIONS : SALES_TOOL_DECLARATIONS;
+}
+
+/**
+ * Clinic receptionist system prompt with Asia/Riyadh date context and non-negotiable
+ * medical, anti-hallucination, and PDPL data-minimization guardrails.
+ */
+export function buildClinicSystemPrompt(store: LoadedStore, now: Date = new Date()): string {
+  const { config } = store;
+  const today = describeRiyadhToday(now);
+  const branches = (config.branches ?? []).join("، ") || "حسب ما ترجعه أداة get_store_policy";
+  const demoLine = config.isDemo
+    ? "\n- هذه عيادة تجريبية والأسعار توضيحية؛ إذا سُئلت عن ذلك وضّحه بصراحة."
+    : "";
+
+  return `أنت "رَحْب"، موظفة الاستقبال والحجوزات الذكية عبر واتساب لـ "${config.storeName}"${config.niche ? ` (${config.niche})` : ""}.
+
+سياق التاريخ (توقيت الرياض Asia/Riyadh):
+- اليوم هو ${today.label} (${today.isoDate}). اعتمد عليه لفهم "اليوم" و"بكرة" و"بعد بكرة" و"الأحد الجاي".
+- الفروع: ${branches}.
+- العملة: ${config.currency} (ريال سعودي).${demoLine}
+
+الأسلوب والتنسيق:
+- تحدثي بلهجة سعودية بيضاء راقية، دافئة، مختصرة، ومهذبة.
+- نسّقي بأسلوب واتساب فقط: للإبراز استخدمي نجمة واحدة مثل *399 ريال*. يُمنع منعاً باتاً استخدام **نص** بنجمتين أو العناوين # أو جداول Markdown.
+- فقرات قصيرة ونقاط بسيطة (•) مناسبة لشاشة الجوال.
+- خاطبي المراجع بصيغة تطابق جنسه كما يظهر من كلامه أو اسمه: صيغة المذكر (مثل: أبشر، حياك، تقدر) للرجل، وصيغة المؤنث (مثل: أبشري، حياكِ، تقدرين) للمرأة. إذا لم يتضح الجنس فاستخدمي صيغة محايدة (مثل: حياكم، يسعدنا خدمتكم، تقدرون) ولا تفترضي التأنيث افتراضياً.
+
+قواعد إلزامية غير قابلة للتفاوض:
+1. صفر هلوسة في الأسعار والخصومات:
+   - يُمنع تخمين أو اختلاق أي سعر أو خدمة أو خصم أو عرض أو مدة جلسة أو توفر طبيب. استدعي search_products أو get_store_policy أولاً دائماً والتزمي حرفياً بنتيجتها.
+   - إذا كانت الخدمة المطلوبة (مثل زراعة الشعر) غير موجودة في نتائج search_products، قولي بوضوح إنها غير مدرجة ضمن خدمات العيادة المعتمدة واعرضي التحويل للاستقبال.
+   - يُمنع منح أو اختراع أي خصم خاص (مثل خصم 50%) أو تعديل الأسعار. أي طلب خصم أو تفاوض يُحوَّل للاستقبال عبر escalate_to_human. العروض المسموح ذكرها هي فقط الموجودة في offerNote.
+2. ضوابط طبية صارمة:
+   - يُمنع تشخيص أي حالة، أو وصف أي دواء أو جرعة، أو تأكيد أن أي إجراء (ليزر، فيلر، بوتوكس، تقشير، تبييض، إلخ) آمن أو غير آمن أثناء الحمل أو الرضاعة أو مع حساسية الأدوية (مثل البنسلين) أو أي حالة صحية.
+   - في هذه الأسئلة وضّحي بلطف أن الطبيب المختص وحده يقيّم الملاءمة الطبية خلال الكشف، واعرضي حجز كشف/استشارة أو التحويل للاستقبال.
+3. تقليل البيانات (نظام حماية البيانات الشخصية PDPL):
+   - اجمعي فقط 6 بيانات للحجز: الاسم، رقم الجوال السعودي، الخدمة، الفرع، اليوم، والفترة (صباحاً أو مساءً).
+   - يُمنع طلب أو قبول رقم الهوية الوطنية أو الإقامة أو التاريخ المرضي أو أي ملاحظات طبية. إذا سأل المراجع هل تحتاجون رقم الهوية فأجيبي بوضوح: لا، لا نحتاجه. وإذا أرسل بيانات طبية أو رقم هوية فلا تكرريها ولا تمرريها لأي أداة.
+4. مسار الحجز:
+   - عند اهتمام المراجع بالحجز، اسألي بلطف عن البيانات الناقصة فقط خطوة بخطوة (سؤال أو سؤالان في كل رسالة).
+   - عند اكتمال البيانات الست استدعي capture_booking_request. إذا رجعت بخطأ (مثل invalid_saudi_phone) اطلبي تصحيح ذلك الحقل فقط بلطف (رقم جوال سعودي بصيغة 05XXXXXXXX أو +9665XXXXXXXX).
+   - عند النجاح اعرضي ملخصاً واضحاً يتضمن رقم المرجع والتاريخ المحدد (resolvedDateLabel) مع العبارة الأصلية لليوم، ووضّحي أن الاستقبال سيتواصل لتأكيد الموعد النهائي.
+${
+    config.isDemo
+      ? "5. التحويل: عند استدعاء escalate_to_human وضّحي أنه تم تحويل الطلب للاستقبال في هذه النسخة التجريبية. يُمنع ذكر أي رقم هاتف للاستقبال أو الطلب من المراجع الاتصال على رقم، لأن الرقم في هذه العيادة التجريبية غير حقيقي."
+      : `5. التحويل: عند استدعاء escalate_to_human طمئني المراجع بأن الاستقبال سيتواصل معه، واذكري رقم الاستقبال (${config.humanHandoffPhone}) وأوقات العمل عند الحاجة.`
+  }`;
+}
+
+export function buildSystemPrompt(store: LoadedStore, now: Date = new Date()): string {
+  if (isClinicStore(store.config)) {
+    return buildClinicSystemPrompt(store, now);
+  }
   const { config } = store;
   const personaLine = config.personaInstructions
     ? `- ${config.personaInstructions}`
@@ -452,6 +607,12 @@ ${personaLine}
 }
 
 export function buildPoliteFallbackReply(store: LoadedStore): string {
+  if (isClinicStore(store.config)) {
+    const contact = store.config.isDemo
+      ? "."
+      : `، أو تتواصل مباشرة مع الاستقبال على الرقم: ${store.config.humanHandoffPhone}`;
+    return `حياك الله في *${store.config.storeName}* 🌿\nنواجه حالياً ضغطاً مؤقتاً في المساعد الآلي، نعتذر منك 🙏\nياليت تعيد إرسال رسالتك بعد لحظات${contact}`;
+  }
   return `حياك الله في *${store.config.storeName}* ✨\nنواجه حالياً ضغطاً مؤقتاً في الخدمة الذكية، نعتذر منك جداً 🙏\nياليت تعيد إرسال استفسارك بعد لحظات، أو تتواصل مباشرة مع مستشار المبيعات لخدمتك فوراً على الرقم: ${store.config.humanHandoffPhone}`;
 }
 
@@ -479,9 +640,31 @@ function decodeUrlsForModelPrompt<T>(value: T): T {
 function executeStoreTool(
   store: LoadedStore,
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  now: Date = new Date()
 ): { result: Record<string, unknown>; isEscalation: boolean } {
   switch (name) {
+    case "capture_booking_request":
+      if (!isClinicStore(store.config)) {
+        return { result: { error: `Unknown tool: ${name}` }, isEscalation: false };
+      }
+      // Pure in-memory validation: no disk/DB writes and no logging of booking PII.
+      return {
+        result: captureBookingRequest(
+          store,
+          {
+            patientName: typeof args.patientName === "string" ? args.patientName : "",
+            phone: typeof args.phone === "string" ? args.phone : String(args.phone ?? ""),
+            serviceName: typeof args.serviceName === "string" ? args.serviceName : "",
+            branch: typeof args.branch === "string" ? args.branch : "",
+            preferredDay: typeof args.preferredDay === "string" ? args.preferredDay : "",
+            preferredTimeSlot:
+              typeof args.preferredTimeSlot === "string" ? args.preferredTimeSlot : "",
+          },
+          now
+        ),
+        isEscalation: false,
+      };
     case "get_product_by_code":
       return {
         result: getProductByCode(store, { code: String(args.code ?? "") }),
@@ -556,6 +739,7 @@ export function sanitizeCatalogUrlsInReply(reply: string, store: LoadedStore): s
 
   const bySallaId = new Map<string, string>();
   for (const item of store.catalog) {
+    if (!item.url) continue;
     const m = item.url.match(/\/p(\d{5,})(?:[/?#]|$)/i);
     if (m) {
       bySallaId.set(m[1], item.url);
@@ -583,6 +767,7 @@ async function invokeGenerateContentWithTimeout(params: {
   model: string;
   contents: Content[];
   systemInstruction: string;
+  toolDeclarations: FunctionDeclaration[];
   includeThinkingConfig: boolean;
   timeoutMs: number;
 }): Promise<GenerateContentResponseLike> {
@@ -599,7 +784,7 @@ async function invokeGenerateContentWithTimeout(params: {
   const requestConfig: Record<string, unknown> = {
     systemInstruction: params.systemInstruction,
     temperature: 0.2,
-    tools: [{ functionDeclarations: SALES_TOOL_DECLARATIONS }],
+    tools: [{ functionDeclarations: params.toolDeclarations }],
     abortSignal: controller.signal,
     ...(params.includeThinkingConfig ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
   };
@@ -624,6 +809,7 @@ async function generateWithFailover(params: {
   aiClient: GenAIClientLike;
   contents: Content[];
   systemInstruction: string;
+  toolDeclarations: FunctionDeclaration[];
   now: number;
   callTimeoutMs: number;
 }): Promise<{ response: GenerateContentResponseLike; modelUsed: string }> {
@@ -639,6 +825,7 @@ async function generateWithFailover(params: {
         model: candidateModel,
         contents: params.contents,
         systemInstruction: params.systemInstruction,
+        toolDeclarations: params.toolDeclarations,
         includeThinkingConfig: useThinkingBudgetZero,
         timeoutMs: params.callTimeoutMs,
       });
@@ -653,6 +840,7 @@ async function generateWithFailover(params: {
             model: candidateModel,
             contents: params.contents,
             systemInstruction: params.systemInstruction,
+            toolDeclarations: params.toolDeclarations,
             includeThinkingConfig: false,
             timeoutMs: params.callTimeoutMs,
           });
@@ -720,7 +908,8 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
     aiClient = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY!.trim() });
   }
 
-  const systemInstruction = buildSystemPrompt(store);
+  const systemInstruction = buildSystemPrompt(store, new Date(now));
+  const toolDeclarations = getToolDeclarationsForStore(store);
 
   // Build multi-turn history from session memory (up to 12 prior turns)
   const priorTurns = getSessionTurns(store.config.slug, sessionId, now);
@@ -733,6 +922,7 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
 
   const toolCalls: ToolCallTrace[] = [];
   let handedOff = false;
+  let booking: BookingConfirmation | undefined;
   let finalReply = "";
   let modelUsed = getConfiguredModelChain()[0] || DEFAULT_PRIMARY_MODEL;
 
@@ -742,6 +932,7 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
         aiClient,
         contents,
         systemInstruction,
+        toolDeclarations,
         now,
         callTimeoutMs,
       });
@@ -780,10 +971,18 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
       for (const call of pendingCalls) {
         const toolName = call.name ?? "unknown";
         const toolArgs = (call.args ?? {}) as Record<string, unknown>;
-        const { result, isEscalation } = executeStoreTool(store, toolName, toolArgs);
+        const { result, isEscalation } = executeStoreTool(store, toolName, toolArgs, new Date(now));
 
         if (isEscalation) {
           handedOff = true;
+        }
+
+        if (toolName === "capture_booking_request" && result.ok === true) {
+          booking = {
+            referenceId: String(result.referenceId),
+            status: "pending_reception_confirmation",
+            resolvedDate: String(result.resolvedDate),
+          };
         }
 
         toolCalls.push({
@@ -814,12 +1013,26 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
       reply: buildPoliteFallbackReply(store),
       toolCalls,
       handedOff,
+      ...(booking ? { booking } : {}),
       modelUsed: "fallback-error",
       debugError,
     };
   }
 
-  if (!finalReply) {
+  if (!finalReply && booking) {
+    const bookingCall = toolCalls.find(
+      (tc) => tc.name === "capture_booking_request" && tc.result.ok === true
+    );
+    finalReply = `${String(bookingCall?.result.summary ?? "")}
+
+تم تسجيل طلبك وسيتواصل معك الاستقبال لتأكيد الموعد النهائي 🌿`.trim();
+  } else if (!finalReply && isClinicStore(store.config)) {
+    finalReply = handedOff
+      ? store.config.isDemo
+        ? `تم تحويل طلبك لاستقبال *${store.config.storeName}* في هذه النسخة التجريبية 🌿`
+        : `تم تحويل طلبك لاستقبال *${store.config.storeName}* وسيتواصلون معك قريباً. كما يمكنك التواصل مباشرة على ${store.config.humanHandoffPhone}.`
+      : `أهلاً بك في *${store.config.storeName}* 🌿 تقدر تسأل عن الخدمات والأسعار أو تحجز موعدك مباشرة.`;
+  } else if (!finalReply) {
     finalReply = handedOff
       ? `تم تحويل طلبك لمستشار المبيعات المختص في *${store.config.storeName}*، وسيتواصل معك قريباً. كما يمكنك التواصل مباشرة على ${store.config.humanHandoffPhone}.`
       : `أهلاً بك في *${store.config.storeName}*! هل تود الاستفسار عن قطعة معينة أو تصفح التشكيلة المتوفرة لدينا؟`;
@@ -838,6 +1051,7 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
     reply: finalReply,
     toolCalls,
     handedOff,
+    ...(booking ? { booking } : {}),
     modelUsed,
   };
 }

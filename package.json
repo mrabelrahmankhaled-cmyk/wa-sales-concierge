@@ -9,7 +9,8 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
-    "import-store": "node scripts/import-store.mjs"
+    "import-store": "node scripts/import-store.mjs",
+    "new-clinic": "node scripts/new-clinic.mjs"
   },
   "dependencies": {
     "@google/genai": "^1.4.0",

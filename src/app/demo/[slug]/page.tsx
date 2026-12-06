@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { notFound } from "next/navigation";
 import WhatsAppSimulator from "@/components/WhatsAppSimulator";
 import { isGeminiConfigured } from "@/lib/agent";
-import { loadStore, StoreNotFoundError } from "@/lib/store";
+import { isClinicStore, loadStore, StoreNotFoundError } from "@/lib/store";
 import type { LoadedStore } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -23,8 +23,13 @@ export async function generateMetadata({
   try {
     const store = loadStore(slug);
     const storeName = store.config.storeName;
-    const title = `تجربة المساعد الذكي — ${storeName}`;
-    const description = `جرّب مستشار المبيعات الذكي المخصص لمتجر ${storeName}: رد فوري على الأسعار وتوفر القطع وتابي وتمارا وروابط الشراء المباشرة.`;
+    const clinic = isClinicStore(store.config);
+    const title = clinic
+      ? `رَحْب | تجربة المساعد الذكي — ${storeName}`
+      : `تجربة المساعد الذكي — ${storeName}`;
+    const description = clinic
+      ? "موظفة حجوزات ذكية على واتساب 24 ساعة باللهجة السعودية — ردود فورية من أسعار العيادة المعتمدة وحجز جاهز للاستقبال."
+      : `جرّب مستشار المبيعات الذكي المخصص لمتجر ${storeName}: رد فوري على الأسعار وتوفر القطع وتابي وتمارا وروابط الشراء المباشرة.`;
 
     return {
       title,
@@ -151,13 +156,29 @@ export default async function DemoStorePage({
     resolvedSearch.debug === "true" ||
     resolvedSearch.inspector === "1";
   const apiKeyConfigured = isGeminiConfigured();
+  const { config } = store;
+  const clinic = isClinicStore(config);
   const quickPrompts =
-    store.config.quickPromptOverrides && store.config.quickPromptOverrides.length > 0
-      ? store.config.quickPromptOverrides
-      : buildDynamicQuickPrompts(store);
+    config.quickPrompts && config.quickPrompts.length > 0
+      ? config.quickPrompts
+      : config.quickPromptOverrides && config.quickPromptOverrides.length > 0
+        ? config.quickPromptOverrides
+        : clinic
+          ? [
+              "وش الخدمات والعروض المتوفرة؟",
+              "وين فروعكم ومتى الدوام؟",
+              "أبغى أحجز موعد",
+            ]
+          : buildDynamicQuickPrompts(store);
+  const demoBadge =
+    config.demoBadge ?? (clinic && config.isDemo ? "عيادة تجريبية — الأسعار توضيحية" : undefined);
 
   return (
     <WhatsAppSimulator
+      vertical={clinic ? "clinic" : "ecommerce"}
+      isDemo={config.isDemo === true}
+      demoBadge={demoBadge}
+      brandFooter={config.brandFooter}
       storeSlug={store.config.slug}
       storeName={store.config.storeName}
       greetingMessage={store.config.greetingMessage}

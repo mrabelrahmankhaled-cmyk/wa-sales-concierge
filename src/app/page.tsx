@@ -65,10 +65,17 @@ export default function HomePage() {
                         /{config.slug}
                       </span>
                     </div>
-                    <p className="text-xs text-emerald-100/80">
-                      {catalog.length} منتجات في الكتالوج ({inStockCount} متوفر •{" "}
-                      {catalog.length - inStockCount} نفدت كميته) • العملة: {config.currency}
-                    </p>
+                    {config.vertical === "clinic" ? (
+                      <p className="text-xs text-emerald-100/80">
+                        عيادة • {catalog.length} خدمة وعرض • العملة: {config.currency}
+                        {config.demoBadge ? ` • ${config.demoBadge}` : ""}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-emerald-100/80">
+                        {catalog.length} منتجات في الكتالوج ({inStockCount} متوفر •{" "}
+                        {catalog.length - inStockCount} نفدت كميته) • العملة: {config.currency}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap gap-2">
