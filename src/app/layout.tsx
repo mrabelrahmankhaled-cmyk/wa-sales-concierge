@@ -1,21 +1,25 @@
 import type { Metadata } from "next";
 import "./globals.css";
 
-const SITE_TITLE = "مساعد المبيعات الذكي لمتاجر الذهب والمجوهرات";
+const SITE_TITLE = "رَدّك — مساعد الحجز الذكي لعيادات التجميل والأسنان على واتساب";
 const SITE_DESCRIPTION =
-  "رد فوري باللهجة السعودية على استفسارات العيار والوزن والسعر وتابي وتمارا 24/7 مع رابط الطلب المباشر — مخصص لمتاجر سلة وزد.";
+  "رَدّك يرد على مراجعي عيادتكم باللهجة السعودية خلال ثوانٍ على مدار الساعة، ويجمع بيانات الحجز كاملة لتصل مباشرة إلى شيت وإيميل الاستقبال.";
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://raddak.app"),
   title: SITE_TITLE,
   description: SITE_DESCRIPTION,
   openGraph: {
     title: SITE_TITLE,
     description: SITE_DESCRIPTION,
+    siteName: "رَدّك",
     locale: "ar_SA",
     type: "website",
+    images: [{ url: "/og-raddak.jpg", width: 1200, height: 630, alt: "رَدّك — مساعد الحجز الذكي على واتساب" }],
   },
   twitter: {
-    card: "summary",
+    card: "summary_large_image",
+    images: ["/og-raddak.jpg"],
     title: SITE_TITLE,
     description: SITE_DESCRIPTION,
   },

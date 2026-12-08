@@ -1,117 +1,221 @@
+import type { Metadata } from "next";
 import Link from "next/link";
-import { isGeminiConfigured } from "@/lib/agent";
-import { listStoreSlugs, loadStore } from "@/lib/store";
+import BrandMark from "@/components/landing/BrandMark";
+import HeroConversation from "@/components/landing/HeroConversation";
+import SiteHeader from "@/components/landing/SiteHeader";
+import { plexArabic } from "@/components/landing/fonts";
+import { WHATSAPP_DISPLAY, WHATSAPP_URL } from "@/components/landing/tokens";
 
-export const dynamic = "force-dynamic";
+const TITLE = "رَدّك — مساعد الحجز الذكي لعيادات التجميل والأسنان على واتساب";
+const DESCRIPTION =
+  "رَدّك يرد على مراجعي عيادتكم باللهجة السعودية خلال ثوانٍ على مدار الساعة، ويجمع بيانات الحجز كاملة لتصل مباشرة إلى شيت وإيميل الاستقبال. جرّبوه بأسعار وفروع عيادتكم مجاناً.";
+
+export const metadata: Metadata = {
+  metadataBase: new URL("https://raddak.app"),
+  title: TITLE,
+  description: DESCRIPTION,
+  alternates: { canonical: "/" },
+  openGraph: {
+    title: TITLE,
+    description: DESCRIPTION,
+    url: "/",
+    siteName: "رَدّك",
+    locale: "ar_SA",
+    type: "website",
+    images: [{ url: "/og-raddak.jpg", width: 1200, height: 630, alt: "رَدّك — مساعد الحجز الذكي على واتساب" }],
+  },
+  twitter: { card: "summary_large_image", title: TITLE, description: DESCRIPTION, images: ["/og-raddak.jpg"] },
+};
+
+const SERVICES = [
+  {
+    title: "رد فوري باللهجة السعودية 24/7",
+    body: "يجيب على استفسارات الأسعار، العروض، الفروع، وساعات الدوام بنفس أسلوب عيادتكم حتى خارج أوقات العمل.",
+  },
+  {
+    title: "حجوزات منظمة لفريق الاستقبال",
+    body: "يجمع اسم المراجع ورقم الجوال والخدمة والوقت المفضل، ويرسلها مباشرة إلى شيت وإيميل الاستقبال لتأكيد الموعد.",
+  },
+  {
+    title: "بياناتكم وحسابكم بيد العيادة",
+    body: "التشغيل يتم على رقم الواتساب وحساب ميتا الخاص بعيادتكم، وبيانات الحجز تصل لفريق العيادة فقط.",
+  },
+  {
+    title: "تجهيز سريع بدون تعقيد تقني",
+    body: "نعدّ المساعد بأسعار وفروع عيادتكم ونشغّله بالكامل عن بُعد مع دعم فني مستمر.",
+  },
+];
+
+const STEPS = [
+  {
+    n: "01",
+    title: "تعبئة استمارة العيادة",
+    body: "تشاركونا قائمة الخدمات والأسعار والفروع وساعات الدوام عبر الاستمارة خلال دقائق.",
+  },
+  {
+    n: "02",
+    title: "نسخة تجريبية حية خلال 24 ساعة",
+    body: "نجهز لكم نموذجاً تفاعلياً ببيانات عيادتكم لتجربته بأنفسكم قبل أي التزام.",
+  },
+  {
+    n: "03",
+    title: "الربط والتشغيل الرسمي",
+    body: "نربط النظام برقم واتساب العيادة وشيت وإيميل الاستقبال ليبدأ استقبال الحجوزات فوراً.",
+  },
+];
+
+const btnPrimary =
+  "inline-flex items-center justify-center rounded-md bg-[#063B2C] px-6 py-3.5 text-[15px] font-semibold text-white transition-colors hover:bg-[#04251C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#063B2C]";
+const btnSecondary =
+  "inline-flex items-center justify-center rounded-md border border-[#063B2C] bg-white px-6 py-3.5 text-[15px] font-semibold text-[#063B2C] transition-colors hover:bg-[#F6F8F7] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#063B2C]";
 
 export default function HomePage() {
-  const slugs = listStoreSlugs();
-  const stores = slugs.map((slug) => loadStore(slug));
-  const apiKeyReady = isGeminiConfigured();
-
   return (
-    <main className="min-h-screen bg-gradient-to-b from-[#075e54] via-[#0a4a43] to-slate-950 text-white px-4 py-12">
-      <div className="max-w-4xl mx-auto space-y-8">
-        <header className="space-y-3 text-center">
-          <span className="inline-flex items-center gap-2 rounded-full bg-emerald-400/15 border border-emerald-300/30 px-4 py-1 text-xs font-medium text-emerald-200">
-            Zero-Hallucination AI Sales Engine • Salla &amp; Zid Ready
-          </span>
-          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">
-            مساعد مبيعات واتساب الذكي للمتاجر السعودية
-          </h1>
-          <p className="text-emerald-100/80 max-w-2xl mx-auto text-sm sm:text-base leading-relaxed">
-            محرك مبيعات ذكي متعدد المتاجر يعمل بـ Gemini Function Calling بدون أي اختلاق للأسعار أو
-            الأوزان أو المخزون، مع محاكي واتساب تفاعلي وربط مباشر مع Meta WhatsApp Cloud API.
-          </p>
-        </header>
+    <div className={`${plexArabic.className} min-h-screen bg-white text-[#04251C] antialiased`}>
+      <SiteHeader />
 
-        {!apiKeyReady && (
-          <div className="rounded-2xl border border-amber-300/40 bg-amber-500/15 p-4 text-amber-100 text-sm leading-relaxed">
-            <p className="font-semibold mb-1">⚠️ تنبيه إعداد المفتاح (GEMINI_API_KEY غير مضاف)</p>
-            <p>
-              لتشغيل الردود الحية في المحاكي، انسخ ملف{" "}
-              <code className="bg-black/30 px-1.5 py-0.5 rounded font-mono">.env.example</code> إلى{" "}
-              <code className="bg-black/30 px-1.5 py-0.5 rounded font-mono">.env.local</code> وأضف
-              مفتاح <code className="bg-black/30 px-1.5 py-0.5 rounded font-mono">GEMINI_API_KEY</code>.
+      <main>
+        {/* ── Hero ───────────────────────────────────────────── */}
+        <section className="mx-auto grid max-w-6xl items-center gap-12 px-5 pb-16 pt-12 sm:px-8 md:pt-16 lg:grid-cols-[1.05fr_1fr] lg:gap-16 lg:pb-24 lg:pt-20">
+          <div>
+            <h1 className="max-w-[16ch] text-[2.1rem] font-bold leading-[1.3] sm:text-5xl sm:leading-[1.25]">
+              لا تترك استفسارات الواتساب تنتظر حتى الصباح
+            </h1>
+            <p className="mt-6 max-w-[58ch] text-[17px] leading-[1.95] text-[#4D615A] sm:text-lg">
+              رَدّك مساعد حجز ذكي لعيادات التجميل والأسنان في السعودية؛ يرد على المراجعين باللهجة السعودية خلال
+              ثوانٍ على مدار الساعة، ويجمع بيانات الحجز كاملة ليصل طلب الموعد مباشرة إلى شيت وإيميل الاستقبال.
             </p>
-          </div>
-        )}
-
-        <section className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-emerald-100">
-              المتاجر المفعّلة ({stores.length})
-            </h2>
-            <span className="text-xs text-emerald-200/70 font-mono" dir="ltr">
-              src/stores/&lt;slug&gt;/
-            </span>
+            <div className="mt-9 flex flex-col gap-3 sm:flex-row">
+              <Link href="/onboard" className={btnPrimary}>
+                سجّل بيانات عيادتك لتجربة مجانية
+              </Link>
+              <a href={WHATSAPP_URL} target="_blank" rel="noopener noreferrer" className={btnSecondary}>
+                تواصل عبر واتساب
+              </a>
+            </div>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            {stores.map(({ config, catalog }) => {
-              const inStockCount = catalog.filter((p) => p.inStock).length;
-              return (
-                <div
-                  key={config.slug}
-                  className="rounded-2xl bg-white/10 backdrop-blur-md border border-white/15 p-5 flex flex-col justify-between gap-5"
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-lg font-bold text-white">{config.storeName}</h3>
-                      <span
-                        className="text-xs font-mono bg-black/25 px-2.5 py-0.5 rounded-full text-emerald-200"
-                        dir="ltr"
-                      >
-                        /{config.slug}
-                      </span>
-                    </div>
-                    {config.vertical === "clinic" ? (
-                      <p className="text-xs text-emerald-100/80">
-                        عيادة • {catalog.length} خدمة وعرض • العملة: {config.currency}
-                        {config.demoBadge ? ` • ${config.demoBadge}` : ""}
-                      </p>
-                    ) : (
-                      <p className="text-xs text-emerald-100/80">
-                        {catalog.length} منتجات في الكتالوج ({inStockCount} متوفر •{" "}
-                        {catalog.length - inStockCount} نفدت كميته) • العملة: {config.currency}
-                      </p>
-                    )}
-                  </div>
+          <HeroConversation />
+        </section>
 
-                  <div className="flex flex-wrap gap-2">
-                    <Link
-                      href={`/demo/${config.slug}`}
-                      className="flex-1 text-center rounded-xl bg-[#25d366] hover:bg-[#20bd5a] text-slate-950 font-semibold py-2.5 px-4 text-sm transition"
-                    >
-                      فتح محاكي واتساب
-                    </Link>
-                    <Link
-                      href={`/demo/${config.slug}?debug=1`}
-                      className="rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium py-2.5 px-3.5 text-xs transition flex items-center"
-                    >
-                      وضع المطور (Debug)
-                    </Link>
-                  </div>
-                </div>
-              );
-            })}
+        {/* ── Service ────────────────────────────────────────── */}
+        <section id="service" className="scroll-mt-28 border-t border-[#E3EAE7] bg-[#F6F8F7] md:scroll-mt-20">
+          <div className="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
+            <div className="max-w-2xl">
+              <h2 className="text-3xl font-bold leading-snug sm:text-[2.1rem]">ما الذي يقدمه رَدّك لعيادتكم</h2>
+              <p className="mt-4 max-w-[60ch] text-[17px] leading-[1.9] text-[#4D615A]">
+                موظفة استقبال رقمية على واتساب، تعمل من قائمة أسعار عيادتكم المعتمدة فقط، وتسلّم فريقكم طلبات حجز
+                جاهزة للتأكيد.
+              </p>
+            </div>
+
+            <div className="mt-12 grid gap-px overflow-hidden border border-[#E3EAE7] bg-[#E3EAE7] sm:grid-cols-2">
+              {SERVICES.map((s, i) => (
+                <article key={s.title} className="bg-white p-7 sm:p-9">
+                  <p className="text-sm font-medium text-[#4D615A] tabular-nums" dir="ltr" style={{ textAlign: "right" }}>
+                    {String(i + 1).padStart(2, "0")}
+                  </p>
+                  <h3 className="mt-3 text-xl font-semibold leading-snug">{s.title}</h3>
+                  <p className="mt-3 max-w-[52ch] text-base leading-[1.9] text-[#4D615A]">{s.body}</p>
+                </article>
+              ))}
+            </div>
           </div>
         </section>
 
-        <section className="rounded-2xl bg-black/25 border border-white/10 p-5 space-y-2 text-xs text-emerald-100/80">
-          <div className="font-semibold text-white text-sm">
-            القناة الثانية: ربط Meta WhatsApp Cloud API الجاهز للإنتاج
+        {/* ── How it works ───────────────────────────────────── */}
+        <section id="how-it-works" className="scroll-mt-28 border-t border-[#E3EAE7] md:scroll-mt-20">
+          <div className="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
+            <h2 className="text-3xl font-bold leading-snug sm:text-[2.1rem]">آلية العمل</h2>
+            <p className="mt-4 max-w-[60ch] text-[17px] leading-[1.9] text-[#4D615A]">
+              ثلاث خطوات من الاستمارة إلى أول حجز حقيقي على رقم عيادتكم.
+            </p>
+
+            <ol className="mt-12 grid gap-10 md:grid-cols-3 md:gap-0">
+              {STEPS.map((step, i) => (
+                <li
+                  key={step.n}
+                  className={`border-t border-[#04251C] pt-6 md:pe-10 ${i > 0 ? "md:ps-10 md:border-s md:border-s-[#E3EAE7]" : ""}`}
+                >
+                  <span className="block text-4xl font-light text-[#063B2C] tabular-nums" dir="ltr" style={{ textAlign: "right" }}>
+                    {step.n}
+                  </span>
+                  <h3 className="mt-5 text-xl font-semibold leading-snug">{step.title}</h3>
+                  <p className="mt-3 max-w-[44ch] text-base leading-[1.9] text-[#4D615A]">{step.body}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </section>
+
+        {/* ── Onboarding CTA band ───────────────────────────── */}
+        <section className="bg-[#063B2C]">
+          <div className="mx-auto max-w-6xl px-5 py-16 sm:px-8 lg:py-20">
+            <div className="flex flex-col gap-8 border border-[#C9A44C]/45 px-6 py-10 sm:px-10 md:flex-row md:items-center md:justify-between lg:px-14">
+              <div className="max-w-[56ch]">
+                <h2 className="text-2xl font-bold leading-snug text-white sm:text-3xl">
+                  جرّب رَدّك بأسعار وفروع عيادتك قبل الاشتراك
+                </h2>
+                <p className="mt-4 text-[17px] leading-[1.9] text-white/75">
+                  عبّوا استمارة العيادة، ونجهّز لكم خلال 24 ساعة نسخة تجريبية مجانية تعمل بخدماتكم وأسعاركم وفروعكم
+                  الفعلية، تجربونها بأنفسكم قبل أي التزام.
+                </p>
+              </div>
+              <Link
+                href="/onboard"
+                className="inline-flex shrink-0 items-center justify-center rounded-md bg-white px-6 py-3.5 text-[15px] font-semibold text-[#063B2C] transition-colors hover:bg-[#F6F8F7] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              >
+                ابدأ تعبئة استمارة التجربة المجانية
+              </Link>
+            </div>
+          </div>
+        </section>
+
+        {/* ── Contact ────────────────────────────────────────── */}
+        <section id="contact" className="scroll-mt-28 md:scroll-mt-20">
+          <div className="mx-auto grid max-w-6xl gap-10 px-5 py-20 sm:px-8 md:grid-cols-[1.2fr_1fr] md:items-end lg:py-24">
+            <div>
+              <h2 className="text-3xl font-bold leading-snug sm:text-[2.1rem]">تواصل معنا</h2>
+              <p className="mt-4 max-w-[56ch] text-[17px] leading-[1.9] text-[#4D615A]">
+                لأي استفسار عن رَدّك أو لترتيب التجربة المجانية لعيادتكم، راسلونا مباشرة على واتساب أو ابدأوا
+                بتعبئة الاستمارة.
+              </p>
+              <p className="mt-6 text-sm leading-relaxed text-[#4D615A]">
+                نخدم عيادات التجميل والأسنان في المملكة العربية السعودية — التشغيل والدعم الفني عن بُعد.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-3">
+              <a
+                href={WHATSAPP_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-between gap-4 rounded-md border border-[#E3EAE7] px-5 py-4 transition-colors hover:border-[#063B2C]"
+              >
+                <span className="text-[15px] font-semibold text-[#04251C]">واتساب</span>
+                <span className="text-[15px] font-medium text-[#063B2C] tabular-nums" dir="ltr">
+                  {WHATSAPP_DISPLAY}
+                </span>
+              </a>
+              <Link href="/onboard" className={btnPrimary}>
+                استمارة تفعيل العيادة
+              </Link>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer className="border-t border-[#E3EAE7]">
+        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-5 py-8 text-sm text-[#4D615A] sm:flex-row sm:px-8">
+          <div className="flex items-center gap-2.5">
+            <BrandMark size={26} />
+            <span className="font-semibold text-[#04251C]">رَدّك</span>
           </div>
           <p>
-            نقطة الربط المباشرة:{" "}
-            <code className="bg-white/10 px-2 py-0.5 rounded font-mono text-emerald-200" dir="ltr">
-              /api/webhook/whatsapp
-            </code>{" "}
-            تدعم التحقق عبر <code className="font-mono">GET</code> واستقبال الرسائل ومنع التكرار
-            والرد التلقائي عبر نفس محرك المبيعات عبر <code className="font-mono">POST</code>.
+            © {new Date().getFullYear()} رَدّك — <span dir="ltr">raddak.app</span>
           </p>
-        </section>
-      </div>
-    </main>
+        </div>
+      </footer>
+    </div>
   );
 }
