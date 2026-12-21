@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import BrandMark from "@/components/landing/BrandMark";
 import HeroConversation from "@/components/landing/HeroConversation";
+import { AnnouncementBar, HeroOffer, OFFER } from "@/components/landing/LaunchOffer";
 import SiteHeader from "@/components/landing/SiteHeader";
 import { plexArabic } from "@/components/landing/fonts";
 import { WHATSAPP_DISPLAY, WHATSAPP_URL } from "@/components/landing/tokens";
@@ -72,20 +73,21 @@ const btnSecondary =
 export default function HomePage() {
   return (
     <div className={`${plexArabic.className} min-h-screen bg-white text-[#04251C] antialiased`}>
+      <AnnouncementBar />
       <SiteHeader />
 
       <main>
         {/* ── Hero ───────────────────────────────────────────── */}
-        <section className="mx-auto grid max-w-6xl items-center gap-12 px-5 pb-16 pt-12 sm:px-8 md:pt-16 lg:grid-cols-[1.05fr_1fr] lg:gap-16 lg:pb-24 lg:pt-20">
+        <section className="mx-auto grid max-w-6xl items-center gap-12 px-5 pb-16 pt-8 sm:px-8 md:pt-16 lg:grid-cols-[1.05fr_1fr] lg:gap-16 lg:pb-24 lg:pt-14">
           <div>
             <h1 className="max-w-[16ch] text-[2.1rem] font-bold leading-[1.3] sm:text-5xl sm:leading-[1.25]">
               لا تترك استفسارات الواتساب تنتظر حتى الصباح
             </h1>
-            <p className="mt-6 max-w-[58ch] text-[17px] leading-[1.95] text-[#4D615A] sm:text-lg">
+            <p className="mt-5 max-w-[58ch] text-[17px] leading-[1.95] text-[#4D615A] sm:text-lg">
               رَدّك مساعد حجز ذكي لعيادات التجميل والأسنان في السعودية؛ يرد على المراجعين باللهجة السعودية خلال
               ثوانٍ على مدار الساعة، ويجمع بيانات الحجز كاملة ليصل طلب الموعد مباشرة إلى شيت وإيميل الاستقبال.
             </p>
-            <div className="mt-9 flex flex-col gap-3 sm:flex-row">
+            <div className="mt-8 flex flex-col gap-3 sm:flex-row">
               <Link href="/onboard" className={btnPrimary}>
                 سجّل بيانات عيادتك لتجربة مجانية
               </Link>
@@ -93,6 +95,7 @@ export default function HomePage() {
                 تواصل عبر واتساب
               </a>
             </div>
+            <HeroOffer />
           </div>
 
           <HeroConversation />
@@ -156,10 +159,14 @@ export default function HomePage() {
                 <h2 className="text-2xl font-bold leading-snug text-white sm:text-3xl">
                   جرّب رَدّك بأسعار وفروع عيادتك قبل الاشتراك
                 </h2>
+                <p className="mt-4 text-lg font-semibold leading-relaxed text-[#E5CC8C]">
+                  490 ريال/شهرياً بدلاً من 890 ريال مع تأسيس مجاني لأول 5 عيادات
+                </p>
                 <p className="mt-4 text-[17px] leading-[1.9] text-white/75">
                   عبّوا استمارة العيادة، ونجهّز لكم خلال 24 ساعة نسخة تجريبية مجانية تعمل بخدماتكم وأسعاركم وفروعكم
                   الفعلية، تجربونها بأنفسكم قبل أي التزام.
                 </p>
+                <p className="mt-3 text-sm leading-relaxed text-white/55">{OFFER.scopeNote}</p>
               </div>
               <Link
                 href="/onboard"
