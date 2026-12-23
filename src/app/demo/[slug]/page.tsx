@@ -24,12 +24,17 @@ export async function generateMetadata({
     const store = loadStore(slug);
     const storeName = store.config.storeName;
     const clinic = isClinicStore(store.config);
-    const title = clinic
-      ? `رَدّك | تجربة المساعد الذكي — ${storeName}`
-      : `تجربة المساعد الذكي — ${storeName}`;
-    const description = clinic
-      ? "موظفة حجوزات ذكية على واتساب 24 ساعة باللهجة السعودية — ردود فورية من أسعار العيادة المعتمدة وحجز جاهز للاستقبال."
-      : `جرّب مستشار المبيعات الذكي المخصص لمتجر ${storeName}: رد فوري على الأسعار وتوفر القطع وتابي وتمارا وروابط الشراء المباشرة.`;
+    const isRaddakSales = slug === "raddak-sales";
+    const title = isRaddakSales
+      ? "رَدّك | تجربة مساعد رَدّك الذكي للعيادات"
+      : clinic
+        ? `رَدّك | تجربة المساعد الذكي — ${storeName}`
+        : `تجربة المساعد الذكي — ${storeName}`;
+    const description = isRaddakSales
+      ? "تحدث مباشرة مع مساعد رَدّك الذكي وتعرّف على عرض الإطلاق (490 ريال/شهرياً) والنسخة التجريبية المجانية لعيادتك خلال 24 ساعة."
+      : clinic
+        ? "موظفة حجوزات ذكية على واتساب 24 ساعة باللهجة السعودية — ردود فورية من أسعار العيادة المعتمدة وحجز جاهز للاستقبال."
+        : `جرّب مستشار المبيعات الذكي المخصص لمتجر ${storeName}: رد فوري على الأسعار وتوفر القطع وتابي وتمارا وروابط الشراء المباشرة.`;
 
     return {
       title,

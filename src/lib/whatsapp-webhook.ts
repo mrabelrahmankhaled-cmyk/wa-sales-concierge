@@ -1,22 +1,34 @@
 import { z } from "zod";
 import {
   buildWhatsAppDelayFallbackReply,
+  getSessionTurns,
   runSalesAgent,
   WEBHOOK_AI_BUDGET_MS,
   type GenAIClientLike,
 } from "./agent";
 import { notifyBookingFromAgentResult } from "./bookingNotifier";
-import { claimMessageId, resetDedupMemory } from "./dedup";
+import { resetDedupMemory } from "./dedup";
+import {
+  claimWaMessageId,
+  getInboxMessages,
+  normalizeWhatsAppPhone,
+  recordInboundMessage,
+  recordOutboundMessage,
+  resetInboxMemoryStore,
+  WA_DEDUP_TTL_SECONDS,
+} from "./inbox-store";
 import { logSafe, safeErrorCode } from "./safeLog";
 import { isClinicStore, isDemoStore, loadStore } from "./store";
 import type { LoadedStore } from "./types";
 import { resolveWhatsAppTenant } from "./whatsappTenants";
 
 const GRAPH_SEND_TIMEOUT_MS = 5000;
+const NON_TEXT_INBOX_LABEL = "[رسالة صوتية / وسائط]";
 
-/** Clears the in-memory message-id dedup fallback (test helper; Upstash keys are TTL-managed). */
+/** Clears in-memory dedup and inbox fallbacks (test helper; Redis keys are TTL-managed). */
 export function resetWebhookDeduplication(): void {
   resetDedupMemory();
+  resetInboxMemoryStore();
 }
 
 export const WhatsAppMessageSchema = z
@@ -29,6 +41,18 @@ export const WhatsAppMessageSchema = z
       .object({
         body: z.string(),
       })
+      .optional(),
+  })
+  .passthrough();
+
+export const WhatsAppContactSchema = z
+  .object({
+    wa_id: z.string().optional(),
+    profile: z
+      .object({
+        name: z.string().optional(),
+      })
+      .passthrough()
       .optional(),
   })
   .passthrough();
@@ -55,6 +79,7 @@ export const WhatsAppWebhookPayloadSchema = z
                           })
                           .passthrough()
                           .optional(),
+                        contacts: z.array(WhatsAppContactSchema).optional(),
                         messages: z.array(WhatsAppMessageSchema).optional(),
                       })
                       .passthrough(),
@@ -75,6 +100,7 @@ export interface ExtractedWhatsAppMessage {
   type: string;
   textBody?: string;
   phoneNumberId?: string;
+  customerName?: string;
 }
 
 /**
@@ -90,13 +116,19 @@ export function extractWhatsAppMessages(payload: unknown): ExtractedWhatsAppMess
   for (const entry of parsed.data.entry) {
     for (const change of entry.changes ?? []) {
       const phoneNumberId = change.value?.metadata?.phone_number_id;
+      const contacts = change.value?.contacts ?? [];
       for (const msg of change.value?.messages ?? []) {
+        const matchedContact =
+          contacts.find((c) => c.wa_id && c.wa_id === msg.from) ??
+          (contacts.length === 1 ? contacts[0] : undefined);
+        const customerName = matchedContact?.profile?.name?.trim() || undefined;
         extracted.push({
           id: msg.id,
           from: msg.from,
           type: msg.type,
           textBody: msg.type === "text" ? msg.text?.body : undefined,
           phoneNumberId,
+          ...(customerName ? { customerName } : {}),
         });
       }
     }
@@ -105,28 +137,38 @@ export function extractWhatsAppMessages(payload: unknown): ExtractedWhatsAppMess
 }
 
 /**
- * Sends a WhatsApp text reply via the Graph API from the tenant's own `phone_number_id`.
- * The access token comes strictly from env (resolved by `resolveWhatsAppTenant`). Never logs PII.
+ * Shared outbound WhatsApp Cloud API text sender (Graph API v21.0).
+ * Used by both AI webhook replies and human takeover replies in `/inbox`. Never logs PII.
  */
-export async function sendWhatsAppCloudReply(params: {
+export async function sendWhatsAppTextMessage(params: {
   to: string;
-  body: string;
+  text: string;
   phoneNumberId?: string;
   accessToken?: string;
   slug?: string;
   fetchImpl?: typeof fetch;
-}): Promise<{ sent: boolean; status?: number }> {
+}): Promise<{
+  ok: boolean;
+  sent: boolean;
+  status?: number;
+  waMessageId?: string;
+  error?: string;
+}> {
   const accessToken = params.accessToken?.trim() || process.env.WHATSAPP_ACCESS_TOKEN?.trim();
   const phoneId = params.phoneNumberId?.trim() || process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
 
   if (!accessToken || !phoneId) {
-    logSafe("warn", "whatsapp_send", { slug: params.slug, reason: "token_or_phone_id_not_configured" });
-    return { sent: false };
+    logSafe("warn", "whatsapp_send", {
+      slug: params.slug,
+      reason: "token_or_phone_id_not_configured",
+    });
+    return { ok: false, sent: false, error: "whatsapp_credentials_missing" };
   }
 
   const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}/messages`;
-  const fetchFn = params.fetchImpl ?? fetch;
+  const fetchFn = params.fetchImpl ?? getWebhookDefaultDependencies()?.fetchImpl ?? fetch;
   const started = Date.now();
+  const recipient = normalizeWhatsAppPhone(params.to) || params.to.trim();
 
   try {
     const response = await fetchFn(endpoint, {
@@ -138,11 +180,11 @@ export async function sendWhatsAppCloudReply(params: {
       body: JSON.stringify({
         messaging_product: "whatsapp",
         recipient_type: "individual",
-        to: params.to,
+        to: recipient,
         type: "text",
         text: {
           preview_url: true,
-          body: params.body,
+          body: params.text,
         },
       }),
       signal: AbortSignal.timeout(GRAPH_SEND_TIMEOUT_MS),
@@ -164,25 +206,60 @@ export async function sendWhatsAppCloudReply(params: {
         errorCode,
         latencyMs: Date.now() - started,
       });
-      return { sent: false, status: response.status };
+      return { ok: false, sent: false, status: response.status, error: errorCode };
     }
 
-    return { sent: true, status: response.status };
+    let waMessageId: string | undefined;
+    try {
+      const data = (await response.json()) as { messages?: Array<{ id?: unknown }> };
+      if (typeof data?.messages?.[0]?.id === "string") {
+        waMessageId = data.messages[0].id;
+      }
+    } catch {
+      // Empty or non-JSON 200 responses still count as sent.
+    }
+
+    return { ok: true, sent: true, status: response.status, waMessageId };
   } catch (error) {
+    const errorCode = safeErrorCode(error);
     logSafe("error", "whatsapp_send", {
       slug: params.slug,
       phoneNumberId: phoneId,
       status: "failed",
-      errorCode: safeErrorCode(error),
+      errorCode,
       latencyMs: Date.now() - started,
     });
-    return { sent: false };
+    return { ok: false, sent: false, error: errorCode };
   }
+}
+
+/**
+ * Backwards-compatible wrapper around `sendWhatsAppTextMessage`.
+ */
+export async function sendWhatsAppCloudReply(params: {
+  to: string;
+  body: string;
+  phoneNumberId?: string;
+  accessToken?: string;
+  slug?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ sent: boolean; status?: number }> {
+  const res = await sendWhatsAppTextMessage({
+    to: params.to,
+    text: params.body,
+    phoneNumberId: params.phoneNumberId,
+    accessToken: params.accessToken,
+    slug: params.slug,
+    fetchImpl: params.fetchImpl,
+  });
+  return { sent: res.sent, status: res.status };
 }
 
 export interface WebhookDependencies {
   aiClient?: GenAIClientLike;
   fetchImpl?: typeof fetch;
+  /** Optional fetch implementation for inbox Redis REST calls (used by offline unit tests). */
+  redisFetchImpl?: typeof fetch;
   /** Overall AI budget for this run in ms (default WEBHOOK_AI_BUDGET_MS ≈ 45s). */
   aiBudgetMs?: number;
   /**
@@ -246,7 +323,9 @@ export async function handleWhatsAppWebhookPost(
       continue;
     }
 
-    if (!(await claimMessageId(msg.id, 3600, { fetchImpl: deps?.fetchImpl }))) {
+    const redisOpts = deps?.redisFetchImpl ? { fetchImpl: deps.redisFetchImpl } : undefined;
+
+    if (!(await claimWaMessageId(msg.id, WA_DEDUP_TTL_SECONDS, redisOpts))) {
       duplicatesIgnored += 1;
       continue;
     }
@@ -261,10 +340,39 @@ export async function handleWhatsAppWebhookPost(
     }
 
     processed += 1;
-    const send = (body: string) =>
-      sendWhatsAppCloudReply({
+
+    const isText = msg.type === "text" && Boolean(msg.textBody?.trim());
+    const inboundText = isText ? msg.textBody!.trim() : NON_TEXT_INBOX_LABEL;
+
+    // Fetch prior history before appending the current message so we can hydrate cold sessions.
+    const priorInboxMsgs = await getInboxMessages(msg.from, redisOpts);
+
+    const { conversation } = await recordInboundMessage(
+      {
+        phone: msg.from,
+        customerName: msg.customerName,
+        storeSlug: tenant.slug,
+        text: inboundText,
+        waMessageId: msg.id,
+        mediaType: isText ? undefined : msg.type,
+        phoneNumberId: tenant.phoneNumberId,
+      },
+      redisOpts
+    );
+
+    // Human takeover active: log inbound message, skip Gemini and skip all outbound replies.
+    if (conversation.aiPaused) {
+      logSafe("info", "whatsapp_turn", {
+        slug: tenant.slug,
+        status: "ai_paused",
+      });
+      continue;
+    }
+
+    const send = (text: string) =>
+      sendWhatsAppTextMessage({
         to: msg.from,
-        body,
+        text,
         phoneNumberId: tenant.phoneNumberId,
         accessToken: tenant.accessToken,
         slug: tenant.slug,
@@ -272,15 +380,35 @@ export async function handleWhatsAppWebhookPost(
       });
 
     // Non-text messages (images, voice notes, stickers, locations, ...)
-    if (msg.type !== "text" || !msg.textBody?.trim()) {
+    if (!isText) {
       const reply = buildNonTextReply(store);
-      await send(reply);
+      const sendRes = await send(reply);
+      await recordOutboundMessage(
+        {
+          phone: msg.from,
+          storeSlug: tenant.slug,
+          sender: "ai",
+          text: reply,
+          waMessageId: sendRes.waMessageId,
+          phoneNumberId: tenant.phoneNumberId,
+        },
+        redisOpts
+      );
       replies.push({ to: msg.from, reply, handedOff: false });
       continue;
     }
 
     // Session per tenant number + sender so different tenants never share history.
     const conversationId = `wa:${tenant.phoneNumberId}:${msg.from}`;
+    const hasWarmSession = getSessionTurns(tenant.slug, conversationId).length > 0;
+    const historyMessages =
+      !hasWarmSession && priorInboxMsgs.length > 0
+        ? priorInboxMsgs.map((m) => ({
+            role: m.sender === "customer" ? ("user" as const) : ("model" as const),
+            text: m.text,
+          }))
+        : undefined;
+
     const turnStarted = Date.now();
     let reply: string;
     let handedOff = false;
@@ -294,10 +422,11 @@ export async function handleWhatsAppWebhookPost(
         runSalesAgent({
           storeSlug: tenant.slug,
           sessionId: conversationId,
-          message: msg.textBody,
+          message: inboundText,
           client: deps?.aiClient,
           deadlineAt,
           channel: "whatsapp",
+          historyMessages,
         }),
         new Promise<never>((_, reject) => {
           guardTimer = setTimeout(() => reject(new Error("AGENT_DEADLINE_EXCEEDED")), remaining + 250);
@@ -325,7 +454,22 @@ export async function handleWhatsAppWebhookPost(
       });
     }
 
-    await send(reply);
+    const sendRes = await send(reply);
+    await recordOutboundMessage(
+      {
+        phone: msg.from,
+        storeSlug: tenant.slug,
+        sender: "ai",
+        text: reply,
+        waMessageId: sendRes.waMessageId,
+        handedOff,
+        modelUsed: agentResult?.modelUsed,
+        pauseAi: handedOff,
+        pausedReason: handedOff ? "escalated" : undefined,
+        phoneNumberId: tenant.phoneNumberId,
+      },
+      redisOpts
+    );
     replies.push({ to: msg.from, reply, handedOff });
 
     if (agentResult?.booking) {

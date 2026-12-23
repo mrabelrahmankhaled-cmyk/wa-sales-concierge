@@ -162,6 +162,7 @@ export default function WhatsAppSimulator({
   brandFooter,
 }: WhatsAppSimulatorProps) {
   const isClinic = vertical === "clinic";
+  const isRaddakSales = storeSlug === "raddak-sales";
   const [sessionId, setSessionId] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -473,9 +474,11 @@ export default function WhatsAppSimulator({
                 <p className="text-[11px] text-emerald-100/90 flex items-center gap-1.5">
                   <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#25d366]" />
                   <span>
-                    {isClinic
-                      ? `متصل الآن • موظفة الحجوزات الذكية (${catalogCount} خدمة)`
-                      : `متصل الآن • مستشار المبيعات الذكي (${catalogCount} قطع)`}
+                    {isRaddakSales
+                      ? "متصل الآن • مساعد رَدّك الذكي للمبيعات (24/7)"
+                      : isClinic
+                        ? `متصل الآن • موظفة الحجوزات الذكية (${catalogCount} خدمة)`
+                        : `متصل الآن • مستشار المبيعات الذكي (${catalogCount} قطع)`}
                   </span>
                 </p>
               </div>
@@ -597,7 +600,13 @@ export default function WhatsAppSimulator({
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:150ms]" />
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:300ms]" />
                   </span>
-                  <span>{isClinic ? "جاري التحقق من خدمات العيادة والرد..." : "جاري التحقق من الكتالوج والرد..."}</span>
+                  <span>
+                    {isRaddakSales
+                      ? "جاري تحضير الرد..."
+                      : isClinic
+                        ? "جاري التحقق من خدمات العيادة والرد..."
+                        : "جاري التحقق من الكتالوج والرد..."}
+                  </span>
                 </div>
               </div>
             )}

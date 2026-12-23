@@ -1,0 +1,753 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { NextRequest } from "next/server";
+import {
+  buildSystemPrompt,
+  clearSessionHistory,
+  isRaddakSalesStore,
+  resetModelCooldowns,
+  runSalesAgent,
+  type GenAIClientLike,
+} from "../src/lib/agent";
+import {
+  createInboxSessionToken,
+  INBOX_COOKIE_NAME,
+  isInboxPasswordConfigured,
+  verifyInboxPassword,
+  verifyInboxSessionToken,
+} from "../src/lib/inbox-auth";
+import {
+  claimWaMessageId,
+  getInboxConversation,
+  getInboxMessages,
+  getInboxStorageMode,
+  listInboxConversations,
+  MAX_MESSAGES_PER_CONVERSATION,
+  normalizeWhatsAppPhone,
+  recordInboundMessage,
+  recordOutboundMessage,
+  resetInboxMemoryStore,
+  WA_DEDUP_TTL_SECONDS,
+} from "../src/lib/inbox-store";
+import { loadStore, searchProducts } from "../src/lib/store";
+import {
+  handleWhatsAppWebhookPost,
+  resetWebhookDeduplication,
+  sendWhatsAppTextMessage,
+  setWebhookTestDependencies,
+} from "../src/lib/whatsapp-webhook";
+import { POST as webhookPOST } from "../src/app/api/webhook/whatsapp/route";
+import { resolveTenantSlug } from "../src/lib/whatsappTenants";
+import { signMetaPayload } from "../src/lib/whatsappSecurity";
+import { flushBackgroundTasks } from "../src/lib/backgroundTasks";
+import { DELETE as authDELETE, POST as authPOST } from "../src/app/api/inbox/auth/route";
+import { GET as listConversationsGET } from "../src/app/api/inbox/conversations/route";
+import {
+  GET as conversationDetailGET,
+  PATCH as conversationPATCH,
+} from "../src/app/api/inbox/conversations/[phone]/route";
+import { POST as replyPOST } from "../src/app/api/inbox/conversations/[phone]/reply/route";
+
+const ENV_KEYS = [
+  "NODE_ENV",
+  "INBOX_PASSWORD",
+  "DEFAULT_STORE_SLUG",
+  "WHATSAPP_VERIFY_TOKEN",
+  "WHATSAPP_PHONE_NUMBER_ID",
+  "WHATSAPP_ACCESS_TOKEN",
+  "WHATSAPP_APP_SECRET",
+  "GEMINI_API_KEY",
+  "UPSTASH_REDIS_REST_URL",
+  "UPSTASH_REDIS_REST_TOKEN",
+  "KV_REST_API_URL",
+  "KV_REST_API_TOKEN",
+];
+
+function createMetaTextPayload(params: {
+  phoneNumberId?: string;
+  from: string;
+  id: string;
+  body: string;
+  name?: string;
+}) {
+  return {
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        id: "WABA_1",
+        changes: [
+          {
+            field: "messages",
+            value: {
+              messaging_product: "whatsapp",
+              metadata: {
+                phone_number_id: params.phoneNumberId ?? "555111222333",
+              },
+              ...(params.name
+                ? {
+                    contacts: [{ wa_id: params.from, profile: { name: params.name } }],
+                  }
+                : {}),
+              messages: [
+                {
+                  from: params.from,
+                  id: params.id,
+                  timestamp: "1760000000",
+                  type: "text",
+                  text: { body: params.body },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function createMetaMediaPayload(params: {
+  phoneNumberId?: string;
+  from: string;
+  id: string;
+  type?: "audio" | "image";
+  name?: string;
+}) {
+  return {
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        id: "WABA_1",
+        changes: [
+          {
+            field: "messages",
+            value: {
+              messaging_product: "whatsapp",
+              metadata: {
+                phone_number_id: params.phoneNumberId ?? "555111222333",
+              },
+              ...(params.name
+                ? {
+                    contacts: [{ wa_id: params.from, profile: { name: params.name } }],
+                  }
+                : {}),
+              messages: [
+                {
+                  from: params.from,
+                  id: params.id,
+                  timestamp: "1760000000",
+                  type: params.type ?? "audio",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function createMockRedis() {
+  const kv = new Map<string, string>();
+  const lists = new Map<string, string[]>();
+  const zsets = new Map<string, Map<string, number>>();
+  const commands: Array<Array<string | number>> = [];
+
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    const cmd = JSON.parse(String(init?.body ?? "[]")) as Array<string | number>;
+    commands.push(cmd);
+    const op = String(cmd[0]).toUpperCase();
+
+    if (op === "SET") {
+      const key = String(cmd[1]);
+      const val = String(cmd[2]);
+      const hasNx = cmd.includes("NX");
+      if (hasNx && kv.has(key)) {
+        return new Response(JSON.stringify({ result: null }), { status: 200 });
+      }
+      kv.set(key, val);
+      return new Response(JSON.stringify({ result: "OK" }), { status: 200 });
+    }
+    if (op === "GET") {
+      const key = String(cmd[1]);
+      return new Response(JSON.stringify({ result: kv.get(key) ?? null }), { status: 200 });
+    }
+    if (op === "MGET") {
+      const results = cmd.slice(1).map((k) => kv.get(String(k)) ?? null);
+      return new Response(JSON.stringify({ result: results }), { status: 200 });
+    }
+    if (op === "RPUSH") {
+      const key = String(cmd[1]);
+      const val = String(cmd[2]);
+      const list = lists.get(key) ?? [];
+      list.push(val);
+      lists.set(key, list);
+      return new Response(JSON.stringify({ result: list.length }), { status: 200 });
+    }
+    if (op === "LTRIM") {
+      const key = String(cmd[1]);
+      const start = Number(cmd[2]);
+      const stop = Number(cmd[3]);
+      const list = lists.get(key) ?? [];
+      const end = stop === -1 ? undefined : stop + 1;
+      lists.set(key, list.slice(start, end));
+      return new Response(JSON.stringify({ result: "OK" }), { status: 200 });
+    }
+    if (op === "LRANGE") {
+      const key = String(cmd[1]);
+      const start = Number(cmd[2]);
+      const stop = Number(cmd[3]);
+      const list = lists.get(key) ?? [];
+      const end = stop === -1 ? undefined : stop + 1;
+      return new Response(JSON.stringify({ result: list.slice(start, end) }), { status: 200 });
+    }
+    if (op === "ZADD") {
+      const key = String(cmd[1]);
+      const score = Number(cmd[2]);
+      const member = String(cmd[3]);
+      const z = zsets.get(key) ?? new Map<string, number>();
+      z.set(member, score);
+      zsets.set(key, z);
+      return new Response(JSON.stringify({ result: 1 }), { status: 200 });
+    }
+    if (op === "ZREVRANGE") {
+      const key = String(cmd[1]);
+      const start = Number(cmd[2]);
+      const stop = Number(cmd[3]);
+      const z = zsets.get(key) ?? new Map<string, number>();
+      const sorted = [...z.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]);
+      return new Response(JSON.stringify({ result: sorted.slice(start, stop + 1) }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ result: null }), { status: 200 });
+  };
+
+  return { fetchImpl, commands, kv, lists, zsets };
+}
+
+describe("11. Raddak B2B Sales Profile (raddak-sales)", () => {
+  it("loads and validates raddak-sales schema with verified launch offer facts only", () => {
+    const store = loadStore("raddak-sales", { bypassCache: true });
+    assert.equal(store.config.slug, "raddak-sales");
+    assert.equal(isRaddakSalesStore(store.config), true);
+    assert.equal(store.catalog.length, 2);
+    assert.ok(store.config.quickPrompts && store.config.quickPrompts.length === 4);
+
+    const serialized = JSON.stringify(store);
+    assert.ok(serialized.includes("490"));
+    assert.ok(serialized.includes("890"));
+    assert.ok(serialized.includes("1,500"));
+    assert.ok(serialized.includes("3,000"));
+    assert.ok(serialized.includes("1,000"));
+    assert.ok(serialized.includes("24 ساعة"));
+    assert.ok(serialized.includes("https://raddak.app/onboard"));
+
+    const search = searchProducts(store, { query: "باقة" }) as { totalMatches: number };
+    assert.ok(search.totalMatches >= 1);
+
+    const prompt = buildSystemPrompt(store);
+    for (const expected of [
+      "مساعد رَدّك الذكي",
+      "490 ريال/شهرياً",
+      "890 ريال/شهرياً",
+      "لأول 5 عيادات فقط",
+      "1,500 ريال",
+      "3,000 رد ذكي شهرياً",
+      "1,000 رد خدمة شهرياً مجاناً من ميتا",
+      "https://raddak.app/onboard",
+      "سؤال تأهيلي واحد فقط",
+      "escalate_to_human",
+      "**نص**",
+    ]) {
+      assert.ok(prompt.includes(expected), `raddak-sales prompt missing: ${expected}`);
+    }
+  });
+
+  it("defaults DEFAULT_STORE_SLUG fallback to raddak-sales when unset", () => {
+    const savedSlug = process.env.DEFAULT_STORE_SLUG;
+    const savedPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+    try {
+      delete process.env.DEFAULT_STORE_SLUG;
+      process.env.WHATSAPP_PHONE_NUMBER_ID = "555111222333";
+      assert.equal(resolveTenantSlug("555111222333"), "raddak-sales");
+    } finally {
+      if (savedSlug === undefined) delete process.env.DEFAULT_STORE_SLUG;
+      else process.env.DEFAULT_STORE_SLUG = savedSlug;
+      if (savedPhoneId === undefined) delete process.env.WHATSAPP_PHONE_NUMBER_ID;
+      else process.env.WHATSAPP_PHONE_NUMBER_ID = savedPhoneId;
+    }
+  });
+});
+
+describe("12. Persistent Inbox Store (Memory & Upstash/KV Redis REST)", () => {
+  const env = process.env as Record<string, string | undefined>;
+  let savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, env[k]]));
+    for (const k of ENV_KEYS) if (k !== "NODE_ENV") delete env[k];
+    resetInboxMemoryStore();
+  });
+
+  afterEach(() => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+  });
+
+  it("normalizes Saudi and Arabic-Indic phone numbers and detects storageMode aliases", () => {
+    assert.equal(normalizeWhatsAppPhone("+966 55 123 4567"), "966551234567");
+    assert.equal(normalizeWhatsAppPhone("0551234567"), "966551234567");
+    assert.equal(normalizeWhatsAppPhone("٠٥٥١٢٣٤٥٦٧"), "966551234567");
+    assert.equal(normalizeWhatsAppPhone("00966551234567"), "966551234567");
+    assert.equal(normalizeWhatsAppPhone("abc"), "");
+
+    assert.equal(getInboxStorageMode(), "memory");
+    env.UPSTASH_REDIS_REST_URL = "https://upstash.example.io";
+    env.UPSTASH_REDIS_REST_TOKEN = "tok_1";
+    assert.equal(getInboxStorageMode(), "redis");
+
+    delete env.UPSTASH_REDIS_REST_URL;
+    delete env.UPSTASH_REDIS_REST_TOKEN;
+    env.KV_REST_API_URL = "https://kv.example.io";
+    env.KV_REST_API_TOKEN = "tok_2";
+    assert.equal(getInboxStorageMode(), "redis");
+  });
+
+  it("caps stored messages at 200 per phone and sorts conversations descending", async () => {
+    const t0 = Date.parse("2026-12-20T10:00:00Z");
+    await recordInboundMessage({
+      phone: "966500000001",
+      customerName: "عيادة أولى",
+      storeSlug: "raddak-sales",
+      text: "أهلاً",
+      now: new Date(t0),
+    });
+    await recordInboundMessage({
+      phone: "966500000002",
+      customerName: "عيادة ثانية",
+      storeSlug: "raddak-sales",
+      text: "كم السعر؟",
+      now: new Date(t0 + 60_000),
+    });
+
+    const list = await listInboxConversations();
+    assert.equal(list[0].phone, "966500000002");
+    assert.equal(list[1].phone, "966500000001");
+
+    for (let i = 1; i <= 205; i++) {
+      await recordOutboundMessage({
+        phone: "966500000001",
+        storeSlug: "raddak-sales",
+        sender: i % 2 === 0 ? "ai" : "human",
+        text: `رسالة ${i}`,
+        now: new Date(t0 + i * 1000),
+      });
+    }
+    const msgs = await getInboxMessages("966500000001");
+    assert.equal(msgs.length, MAX_MESSAGES_PER_CONVERSATION);
+    assert.equal(msgs[msgs.length - 1].text, "رسالة 205");
+  });
+
+  it("persists dedup (24h), messages, and conversations via KV_REST_API_* / UPSTASH_REDIS_REST_*", async () => {
+    env.KV_REST_API_URL = "https://mock-redis.upstash.io/";
+    env.KV_REST_API_TOKEN = "mock-token";
+    const redis = createMockRedis();
+
+    assert.equal(await claimWaMessageId("wamid.24H", undefined, { fetchImpl: redis.fetchImpl }), true);
+    assert.equal(await claimWaMessageId("wamid.24H", undefined, { fetchImpl: redis.fetchImpl }), false);
+    assert.deepEqual(redis.commands[0], ["SET", "raddak:dedup:wamid.24H", "1", "EX", WA_DEDUP_TTL_SECONDS, "NX"]);
+
+    await recordInboundMessage(
+      {
+        phone: "966559990001",
+        customerName: "د. خالد",
+        storeSlug: "raddak-sales",
+        text: "مرحبا",
+        waMessageId: "wamid.IN1",
+      },
+      { fetchImpl: redis.fetchImpl }
+    );
+
+    resetInboxMemoryStore();
+    const loaded = await getInboxConversation("966559990001", { fetchImpl: redis.fetchImpl });
+    assert.equal(loaded?.customerName, "د. خالد");
+    assert.equal(loaded?.unreadCount, 1);
+
+    const listed = await listInboxConversations(20, { fetchImpl: redis.fetchImpl });
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].phone, "966559990001");
+
+    const msgs = await getInboxMessages("966559990001", { fetchImpl: redis.fetchImpl });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].text, "مرحبا");
+  });
+});
+
+describe("13. Webhook Takeover, Escalation Auto-Pause, Media Handling & Auth Routes", () => {
+  const env = process.env as Record<string, string | undefined>;
+  let savedEnv: Record<string, string | undefined> = {};
+  const TEST_PASSWORD = "RaddakTestPassword!2026";
+  const PHONE_ID = "555111222333";
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, env[k]]));
+    for (const k of ENV_KEYS) if (k !== "NODE_ENV") delete env[k];
+    env.WHATSAPP_PHONE_NUMBER_ID = PHONE_ID;
+    env.WHATSAPP_ACCESS_TOKEN = "meta-test-token";
+    env.WHATSAPP_VERIFY_TOKEN = "raddak_webhook_2026";
+    env.GEMINI_API_KEY = "AIza-fake-key-for-readiness-test";
+    env.INBOX_PASSWORD = TEST_PASSWORD;
+    // DEFAULT_STORE_SLUG intentionally omitted to verify default fallback to raddak-sales
+    resetWebhookDeduplication();
+    clearSessionHistory();
+    resetModelCooldowns();
+    setWebhookTestDependencies(undefined);
+  });
+
+  afterEach(async () => {
+    await flushBackgroundTasks();
+    setWebhookTestDependencies(undefined);
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+  });
+
+  it("auto-pauses AI on escalate_to_human, suppresses Gemini & media fallbacks when paused, and resumes on PATCH", async () => {
+    const sentGraph: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      sentGraph.push({
+        url: String(input),
+        body: JSON.parse(String(init?.body ?? "{}")),
+      });
+      return new Response(JSON.stringify({ messages: [{ id: `wamid.OUT_${sentGraph.length}` }] }), {
+        status: 200,
+      });
+    };
+
+    let aiCalls = 0;
+    const mockAiClient: GenAIClientLike = {
+      models: {
+        async generateContent() {
+          aiCalls += 1;
+          if (aiCalls === 1) {
+            return {
+              functionCalls: [
+                {
+                  id: "esc_1",
+                  name: "escalate_to_human",
+                  args: { reason: "multi_branch_pricing", customerSummary: "عيادة بـ 3 فروع" },
+                },
+              ],
+            };
+          }
+          if (aiCalls === 2) {
+            return { text: "أبشر! تم تحويل طلبك لفريق رَدّك وسيتواصلون معك مباشرة." };
+          }
+          return { text: "أهلاً بعودتك! نقدر نجهز لك النسخة التجريبية خلال 24 ساعة." };
+        },
+      },
+    };
+
+    // 1. Escalating inbound text -> triggers AI reply + auto-sets aiPaused=true (escalated)
+    const r1 = await handleWhatsAppWebhookPost(
+      createMetaTextPayload({
+        phoneNumberId: PHONE_ID,
+        from: "966551110001",
+        id: "wamid.T1",
+        body: "عندي 3 فروع وأبغى مكالمة مع فريقكم",
+        name: "د. سارة",
+      }),
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+    assert.equal(r1.processed, 1);
+    assert.equal(r1.replies.length, 1);
+    assert.equal(r1.replies[0].handedOff, true);
+    assert.equal(sentGraph.length, 1);
+    assert.equal(sentGraph[0].url, `https://graph.facebook.com/v21.0/${PHONE_ID}/messages`);
+
+    const convAfterEsc = await getInboxConversation("966551110001");
+    assert.equal(convAfterEsc?.aiPaused, true);
+    assert.equal(convAfterEsc?.pausedReason, "escalated");
+    assert.equal(convAfterEsc?.storeSlug, "raddak-sales");
+    assert.equal(convAfterEsc?.customerName, "د. سارة");
+    assert.equal(aiCalls, 2);
+
+    // 2. Duplicate message.id -> ignored
+    const dup = await handleWhatsAppWebhookPost(
+      createMetaTextPayload({
+        phoneNumberId: PHONE_ID,
+        from: "966551110001",
+        id: "wamid.T1",
+        body: "عندي 3 فروع وأبغى مكالمة مع فريقكم",
+      }),
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+    assert.equal(dup.duplicatesIgnored, 1);
+    assert.equal(aiCalls, 2);
+
+    // 3. New text while aiPaused=true -> logged, ZERO Gemini calls, ZERO outbound messages
+    const rPaused = await handleWhatsAppWebhookPost(
+      createMetaTextPayload({
+        phoneNumberId: PHONE_ID,
+        from: "966551110001",
+        id: "wamid.T2",
+        body: "هل وصلتكم رسالتي؟",
+      }),
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+    assert.equal(rPaused.processed, 1);
+    assert.equal(rPaused.replies.length, 0);
+    assert.equal(aiCalls, 2, "Gemini must NOT be called when aiPaused is true");
+    assert.equal(sentGraph.length, 1, "No outbound message when aiPaused is true");
+
+    // 4. Non-text media while aiPaused=true -> logged as [رسالة صوتية / وسائط], NO fallback reply sent
+    const rMediaPaused = await handleWhatsAppWebhookPost(
+      createMetaMediaPayload({
+        phoneNumberId: PHONE_ID,
+        from: "966551110001",
+        id: "wamid.A1",
+        type: "audio",
+      }),
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+    assert.equal(rMediaPaused.replies.length, 0);
+    assert.equal(sentGraph.length, 1);
+    const msgsAfterMedia = await getInboxMessages("966551110001");
+    assert.equal(msgsAfterMedia[msgsAfterMedia.length - 1].text, "[رسالة صوتية / وسائط]");
+
+    // 5. Non-text media on a fresh unpaused lead -> logged AND polite text fallback sent
+    const rMediaActive = await handleWhatsAppWebhookPost(
+      createMetaMediaPayload({
+        phoneNumberId: PHONE_ID,
+        from: "966552220002",
+        id: "wamid.A2",
+        type: "image",
+      }),
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+    assert.equal(rMediaActive.replies.length, 1);
+    assert.equal(sentGraph.length, 2);
+    assert.equal((await getInboxMessages("966552220002"))[0].text, "[رسالة صوتية / وسائط]");
+
+    // 6. Resume AI via PATCH -> next inbound message invokes Gemini again
+    const sessionToken = createInboxSessionToken();
+    const patchReq = new NextRequest("http://localhost/api/inbox/conversations/966551110001", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${INBOX_COOKIE_NAME}=${sessionToken}`,
+      },
+      body: JSON.stringify({ aiPaused: false }),
+    });
+    const patchRes = await conversationPATCH(patchReq, {
+      params: Promise.resolve({ phone: "966551110001" }),
+    });
+    assert.equal(patchRes.status, 200);
+
+    const rResumed = await handleWhatsAppWebhookPost(
+      createMetaTextPayload({
+        phoneNumberId: PHONE_ID,
+        from: "966551110001",
+        id: "wamid.T3",
+        body: "تمام أبي التفاصيل",
+      }),
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+    assert.equal(rResumed.replies.length, 1);
+    assert.equal(aiCalls, 3);
+    assert.equal(sentGraph.length, 3);
+  });
+
+  it("allows raddak-sales webhook POST in production when app secret is unset, and enforces HMAC when set", async () => {
+    setWebhookTestDependencies({
+      fetchImpl: async () => new Response(JSON.stringify({ messages: [{ id: "m1" }] }), { status: 200 }),
+      aiClient: { models: { async generateContent() { return { text: "أهلاً بك في رَدّك" }; } } },
+    });
+
+    const raw = JSON.stringify(
+      createMetaTextPayload({ phoneNumberId: PHONE_ID, from: "966550000123", id: "wamid.P_NOSEC", body: "مرحبا" })
+    );
+    env.NODE_ENV = "production";
+    const noSecretRes = await webhookPOST(
+      new NextRequest("http://localhost/api/webhook/whatsapp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: raw,
+      })
+    );
+    assert.equal(noSecretRes.status, 200);
+
+    env.WHATSAPP_APP_SECRET = "real-meta-secret";
+    const badSigRes = await webhookPOST(
+      new NextRequest("http://localhost/api/webhook/whatsapp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: raw,
+      })
+    );
+    assert.equal(badSigRes.status, 401);
+
+    const goodSigRes = await webhookPOST(
+      new NextRequest("http://localhost/api/webhook/whatsapp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-hub-signature-256": signMetaPayload(raw, "real-meta-secret"),
+        },
+        body: raw,
+      })
+    );
+    assert.equal(goodSigRes.status, 200);
+    env.NODE_ENV = savedEnv.NODE_ENV;
+    await flushBackgroundTasks();
+  });
+
+  it("enforces fail-closed HMAC cookie auth and human reply routes (/api/inbox/*)", async () => {
+    // Unset password => fails closed everywhere
+    delete env.INBOX_PASSWORD;
+    assert.equal(isInboxPasswordConfigured(), false);
+    assert.equal(verifyInboxPassword(TEST_PASSWORD), false);
+    assert.equal(verifyInboxSessionToken("v1.1.9999999999." + "a".repeat(64)), false);
+
+    const uncfgRes = await listConversationsGET(
+      new NextRequest("http://localhost/api/inbox/conversations")
+    );
+    assert.equal(uncfgRes.status, 503);
+
+    // Configure password
+    env.INBOX_PASSWORD = TEST_PASSWORD;
+    assert.equal(verifyInboxPassword("wrong"), false);
+    assert.equal(verifyInboxPassword(TEST_PASSWORD), true);
+
+    const badLogin = await authPOST(
+      new NextRequest("http://localhost/api/inbox/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: "wrong-password" }),
+      })
+    );
+    assert.equal(badLogin.status, 401);
+
+    // Expired & tampered cookies rejected
+    const expiredToken = createInboxSessionToken(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    assert.equal(verifyInboxSessionToken(expiredToken), false);
+    const validToken = createInboxSessionToken();
+    const tamperedToken = validToken.slice(0, -1) + (validToken.endsWith("a") ? "b" : "a");
+    assert.equal(verifyInboxSessionToken(tamperedToken), false);
+
+    // Valid login sets HttpOnly cookie
+    const loginRes = await authPOST(
+      new NextRequest("http://localhost/api/inbox/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: TEST_PASSWORD }),
+      })
+    );
+    assert.equal(loginRes.status, 200);
+    const setCookie = loginRes.headers.get("set-cookie") ?? "";
+    assert.ok(setCookie.includes(`${INBOX_COOKIE_NAME}=`));
+    assert.ok(/httponly/i.test(setCookie));
+
+    const cookieMatch = new RegExp(`${INBOX_COOKIE_NAME}=([^;]+)`).exec(setCookie);
+    const cookieHeader = `${INBOX_COOKIE_NAME}=${cookieMatch![1]}`;
+
+    // Unauthorized GET rejected
+    assert.equal(
+      (await listConversationsGET(new NextRequest("http://localhost/api/inbox/conversations"))).status,
+      401
+    );
+
+    // Seed inbound conversation
+    await recordInboundMessage({
+      phone: "966559876001",
+      customerName: "عيادة الياسمين",
+      storeSlug: "raddak-sales",
+      text: "كم السعر؟",
+      phoneNumberId: PHONE_ID,
+    });
+
+    // Authorized GET returns readiness booleans & storageMode
+    const listRes = await listConversationsGET(
+      new NextRequest("http://localhost/api/inbox/conversations", {
+        headers: { Cookie: cookieHeader },
+      })
+    );
+    assert.equal(listRes.status, 200);
+    const listData = await listRes.json();
+    assert.equal(listData.storageMode, "memory");
+    assert.deepEqual(listData.readiness, {
+      gemini: true,
+      redis: false,
+      verifyToken: true,
+      phoneNumberId: true,
+      accessToken: true,
+    });
+    assert.equal(listData.conversations.length, 1);
+    assert.equal(listData.conversations[0].unreadCount, 1);
+
+    // GET detail marks read
+    const detailRes = await conversationDetailGET(
+      new NextRequest("http://localhost/api/inbox/conversations/966559876001", {
+        headers: { Cookie: cookieHeader },
+      }),
+      { params: Promise.resolve({ phone: "966559876001" }) }
+    );
+    assert.equal(detailRes.status, 200);
+    const detailData = await detailRes.json();
+    assert.equal(detailData.conversation.unreadCount, 0);
+
+    // Mock Graph API for human replies
+    const outbound: Array<Record<string, unknown>> = [];
+    setWebhookTestDependencies({
+      fetchImpl: async (_url, init) => {
+        outbound.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(JSON.stringify({ messages: [{ id: `wamid.H_${outbound.length}` }] }), {
+          status: 200,
+        });
+      },
+    });
+
+    // Human reply with keepAiActive: true keeps AI active
+    const replyKeepRes = await replyPOST(
+      new NextRequest("http://localhost/api/inbox/conversations/966559876001/reply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+        body: JSON.stringify({ text: "أهلاً بك من فريق رَدّك", keepAiActive: true }),
+      }),
+      { params: Promise.resolve({ phone: "966559876001" }) }
+    );
+    assert.equal(replyKeepRes.status, 200);
+    assert.equal((await replyKeepRes.json()).conversation.aiPaused, false);
+
+    // Default human reply auto-pauses AI (pausedReason: human_replied)
+    const replyPauseRes = await replyPOST(
+      new NextRequest("http://localhost/api/inbox/conversations/966559876001/reply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+        body: JSON.stringify({ text: "بتصل عليك الآن إن شاء الله" }),
+      }),
+      { params: Promise.resolve({ phone: "966559876001" }) }
+    );
+    assert.equal(replyPauseRes.status, 200);
+    const pauseData = await replyPauseRes.json();
+    assert.equal(pauseData.conversation.aiPaused, true);
+    assert.equal(pauseData.conversation.pausedReason, "human_replied");
+    assert.equal(pauseData.message.sender, "human");
+    assert.equal(outbound.length, 2);
+
+    // Logout clears cookie
+    const logoutRes = await authDELETE();
+    assert.equal(logoutRes.status, 200);
+    assert.ok((logoutRes.headers.get("set-cookie") ?? "").includes("Max-Age=0"));
+  });
+
+  it("sendWhatsAppTextMessage reports missing credentials cleanly without throwing", async () => {
+    delete env.WHATSAPP_ACCESS_TOKEN;
+    delete env.WHATSAPP_PHONE_NUMBER_ID;
+    const res = await sendWhatsAppTextMessage({ to: "966551234567", text: "تجربة" });
+    assert.equal(res.ok, false);
+    assert.equal(res.sent, false);
+    assert.equal(res.error, "whatsapp_credentials_missing");
+  });
+});

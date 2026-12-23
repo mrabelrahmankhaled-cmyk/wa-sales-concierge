@@ -56,7 +56,7 @@ export function resolveTenantSlug(phoneNumberId: string | undefined | null): str
   }
 
   if (defaultPhoneId && id === defaultPhoneId) {
-    const fallback = process.env.DEFAULT_STORE_SLUG?.trim() || "demo-jewelry";
+    const fallback = process.env.DEFAULT_STORE_SLUG?.trim() || "raddak-sales";
     return storeExists(fallback) ? fallback : null;
   }
   return null;

@@ -1,0 +1,856 @@
+"use client";
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import BrandMark from "@/components/landing/BrandMark";
+import type { InboxConversation, InboxMessage, InboxStorageMode, PausedReason } from "@/lib/inbox-store";
+
+interface ReadinessState {
+  gemini: boolean;
+  redis: boolean;
+  verifyToken: boolean;
+  phoneNumberId: boolean;
+  accessToken: boolean;
+}
+
+interface InboxClientProps {
+  initialAuthenticated: boolean;
+  passwordConfigured: boolean;
+}
+
+const POLL_INTERVAL_MS = 4000;
+
+function formatPhoneDisplay(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.startsWith("966") && digits.length === 12) {
+    return `+966 ${digits.slice(3, 5)} ${digits.slice(5, 8)} ${digits.slice(8)}`;
+  }
+  return digits ? `+${digits}` : phone;
+}
+
+function formatTimeRiyadh(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  try {
+    return new Intl.DateTimeFormat("ar-SA", {
+      timeZone: "Asia/Riyadh",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date);
+  } catch {
+    return date.toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" });
+  }
+}
+
+function formatListTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const diffMs = Date.now() - date.getTime();
+  if (diffMs < 60_000) return "الآن";
+  if (diffMs < 24 * 60 * 60_000) return formatTimeRiyadh(iso);
+  try {
+    return new Intl.DateTimeFormat("ar-SA", {
+      timeZone: "Asia/Riyadh",
+      month: "short",
+      day: "numeric",
+    }).format(date);
+  } catch {
+    return date.toLocaleDateString("ar-SA");
+  }
+}
+
+function describePausedReason(reason: PausedReason): string {
+  switch (reason) {
+    case "escalated":
+      return "تم التحويل بطلب العميل";
+    case "human_replied":
+      return "متوقف بعد رد بشري";
+    case "manual":
+      return "متوقف يدوياً";
+    default:
+      return "متوقف";
+  }
+}
+
+function renderBoldSegments(segment: string, keyPrefix: string): React.ReactNode[] {
+  const boldRegex = /\*([^*\n]+)\*/g;
+  const nodes: React.ReactNode[] = [];
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = boldRegex.exec(segment)) !== null) {
+    if (match.index > lastIdx) nodes.push(segment.slice(lastIdx, match.index));
+    nodes.push(
+      <strong key={`${keyPrefix}_b_${match.index}`} className="font-bold">
+        {match[1]}
+      </strong>
+    );
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < segment.length) nodes.push(segment.slice(lastIdx));
+  return nodes;
+}
+
+function renderMessageText(text: string): React.ReactNode {
+  const urlRegex = /(https?:\/\/[^\s<>")]+)/g;
+  const parts = text.split(urlRegex);
+  return parts.map((part, idx) => {
+    if (/^https?:\/\//i.test(part)) {
+      const cleanUrl = part.replace(/[،.,؛:!؟*)]+$/, "");
+      const trailing = part.slice(cleanUrl.length);
+      return (
+        <React.Fragment key={`u_${idx}`}>
+          <a
+            href={cleanUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            dir="ltr"
+            className="underline underline-offset-2 text-emerald-700 hover:text-emerald-900 break-all"
+          >
+            {cleanUrl}
+          </a>
+          {renderBoldSegments(trailing, `t_${idx}`)}
+        </React.Fragment>
+      );
+    }
+    return <React.Fragment key={`s_${idx}`}>{renderBoldSegments(part, `s_${idx}`)}</React.Fragment>;
+  });
+}
+
+export default function InboxClient({
+  initialAuthenticated,
+  passwordConfigured,
+}: InboxClientProps) {
+  const [authenticated, setAuthenticated] = useState(initialAuthenticated);
+  const [passwordInput, setPasswordInput] = useState("");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+
+  const [storageMode, setStorageMode] = useState<InboxStorageMode>("memory");
+  const [defaultStoreSlug, setDefaultStoreSlug] = useState("raddak-sales");
+  const [readiness, setReadiness] = useState<ReadinessState | null>(null);
+  const [setupBannerOpen, setSetupBannerOpen] = useState(true);
+  const bannerInitializedRef = useRef(false);
+
+  const [conversations, setConversations] = useState<InboxConversation[]>([]);
+  const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
+  const [activeConversation, setActiveConversation] = useState<InboxConversation | null>(null);
+  const [messages, setMessages] = useState<InboxMessage[]>([]);
+  const [listLoading, setListLoading] = useState(false);
+  const [threadLoading, setThreadLoading] = useState(false);
+  const [toggleBusy, setToggleBusy] = useState(false);
+  const [replyText, setReplyText] = useState("");
+  const [keepAiActive, setKeepAiActive] = useState(false);
+  const [sendingReply, setSendingReply] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const selectedPhoneRef = useRef<string | null>(null);
+  selectedPhoneRef.current = selectedPhone;
+
+  const fetchConversations = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setListLoading(true);
+    try {
+      const res = await fetch("/api/inbox/conversations", { cache: "no-store" });
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        if (!opts?.silent) setActionError(data?.error || "تعذر تحميل قائمة المحادثات.");
+        return;
+      }
+      setStorageMode(data.storageMode === "redis" ? "redis" : "memory");
+      if (typeof data.defaultStoreSlug === "string") setDefaultStoreSlug(data.defaultStoreSlug);
+      if (data.readiness) {
+        setReadiness(data.readiness as ReadinessState);
+        if (!bannerInitializedRef.current) {
+          bannerInitializedRef.current = true;
+          const r = data.readiness as ReadinessState;
+          const allReady = r.gemini && r.redis && r.verifyToken && r.phoneNumberId && r.accessToken;
+          setSetupBannerOpen(!allReady);
+        }
+      }
+      setConversations(Array.isArray(data.conversations) ? data.conversations : []);
+      setLastSyncedAt(new Date().toISOString());
+    } catch {
+      if (!opts?.silent) setActionError("حدث خطأ في الاتصال أثناء تحديث المحادثات.");
+    } finally {
+      if (!opts?.silent) setListLoading(false);
+    }
+  }, []);
+
+  const fetchThread = useCallback(async (phone: string, opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setThreadLoading(true);
+    try {
+      const res = await fetch(`/api/inbox/conversations/${encodeURIComponent(phone)}`, {
+        cache: "no-store",
+      });
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        if (!opts?.silent) setActionError(data?.error || "تعذر تحميل تفاصيل المحادثة.");
+        return;
+      }
+      if (selectedPhoneRef.current !== phone) return;
+      setActiveConversation(data.conversation as InboxConversation);
+      setMessages(Array.isArray(data.messages) ? (data.messages as InboxMessage[]) : []);
+      setConversations((prev) =>
+        prev.map((c) => (c.phone === phone ? { ...c, ...(data.conversation as InboxConversation) } : c))
+      );
+    } catch {
+      if (!opts?.silent) setActionError("حدث خطأ في الاتصال أثناء تحميل الرسائل.");
+    } finally {
+      if (!opts?.silent) setThreadLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    void fetchConversations();
+
+    const poll = () => {
+      if (document.visibilityState !== "visible") return;
+      void fetchConversations({ silent: true });
+      if (selectedPhoneRef.current) {
+        void fetchThread(selectedPhoneRef.current, { silent: true });
+      }
+    };
+
+    const intervalId = window.setInterval(poll, POLL_INTERVAL_MS);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [authenticated, fetchConversations, fetchThread]);
+
+  useEffect(() => {
+    if (selectedPhone && authenticated) {
+      setActionError(null);
+      setActionSuccess(null);
+      void fetchThread(selectedPhone);
+    }
+  }, [selectedPhone, authenticated, fetchThread]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, selectedPhone]);
+
+  async function handleLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      const res = await fetch("/api/inbox/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: passwordInput }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setAuthError(data?.error || "تعذر تسجيل الدخول.");
+        return;
+      }
+      setPasswordInput("");
+      setAuthenticated(true);
+    } catch {
+      setAuthError("حدث خطأ في الشبكة. حاول مرة أخرى.");
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleLogout() {
+    await fetch("/api/inbox/auth", { method: "DELETE" }).catch(() => undefined);
+    setAuthenticated(false);
+    setSelectedPhone(null);
+    setActiveConversation(null);
+    setMessages([]);
+    setConversations([]);
+  }
+
+  async function handleToggleAi() {
+    if (!activeConversation || toggleBusy) return;
+    const nextPaused = !activeConversation.aiPaused;
+    setToggleBusy(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const res = await fetch(
+        `/api/inbox/conversations/${encodeURIComponent(activeConversation.phone)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            aiPaused: nextPaused,
+            pausedReason: nextPaused ? "manual" : null,
+          }),
+        }
+      );
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setActionError(data?.error || "تعذر تحديث حالة الرد الذكي.");
+        return;
+      }
+      const updated = data.conversation as InboxConversation;
+      setActiveConversation(updated);
+      setConversations((prev) => prev.map((c) => (c.phone === updated.phone ? updated : c)));
+      setActionSuccess(
+        updated.aiPaused
+          ? "تم إيقاف الرد الذكي لهذه المحادثة — لن يرد البوت حتى تستأنفه."
+          : "تم استئناف الرد الذكي لهذه المحادثة بنجاح."
+      );
+    } catch {
+      setActionError("تعذر الاتصال بالخادم لتحديث الحالة.");
+    } finally {
+      setToggleBusy(false);
+    }
+  }
+
+  async function handleSendReply(e: React.FormEvent) {
+    e.preventDefault();
+    const targetPhone = activeConversation?.phone || selectedPhone;
+    const cleanText = replyText.trim();
+    if (!targetPhone || !cleanText || sendingReply) return;
+
+    setSendingReply(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const res = await fetch(
+        `/api/inbox/conversations/${encodeURIComponent(targetPhone)}/reply`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: cleanText, keepAiActive }),
+        }
+      );
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setActionError(data?.error || "تعذر إرسال الرد عبر واتساب.");
+        return;
+      }
+      setReplyText("");
+      const updatedConv = data.conversation as InboxConversation;
+      const savedMsg = data.message as InboxMessage;
+      setActiveConversation(updatedConv);
+      setMessages((prev) => [...prev, savedMsg]);
+      setConversations((prev) => {
+        const others = prev.filter((c) => c.phone !== updatedConv.phone);
+        return [updatedConv, ...others];
+      });
+      setActionSuccess(
+        keepAiActive
+          ? "تم إرسال ردك مع إبقاء الرد الذكي مفعّلاً."
+          : "تم إرسال ردك البشري وإيقاف الرد الذكي تلقائياً."
+      );
+    } catch {
+      setActionError("حدث خطأ في الشبكة أثناء إرسال الرد.");
+    } finally {
+      setSendingReply(false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Login Screen
+  // -------------------------------------------------------------------------
+  if (!authenticated) {
+    return (
+      <main className="min-h-screen w-full overflow-x-hidden bg-[#04251C] px-4 py-10 flex items-center justify-center">
+        <div className="w-full max-w-sm rounded-2xl border border-[#C9A44C]/40 bg-[#063B2C]/80 p-6 sm:p-8 shadow-2xl text-white">
+          <div className="flex flex-col items-center text-center">
+            <BrandMark size={48} />
+            <h1 className="mt-4 text-xl font-bold text-white">صندوق محادثات رَدّك</h1>
+            <p className="mt-1.5 text-sm text-white/75 leading-relaxed">
+              متابعة محادثات واتساب والتدخل البشري الفوري
+            </p>
+          </div>
+
+          {!passwordConfigured && (
+            <div className="mt-5 rounded-xl border border-[#C9A44C]/60 bg-[#C9A44C]/15 px-3.5 py-2.5 text-xs text-[#E5CC8C] leading-relaxed">
+              لم يتم ضبط <span dir="ltr" className="font-mono">INBOX_PASSWORD</span> في متغيرات البيئة بعد.
+            </div>
+          )}
+
+          <form onSubmit={handleLogin} className="mt-6 space-y-4">
+            <div>
+              <label htmlFor="inbox-password" className="block text-xs font-medium text-[#E5CC8C] mb-1.5">
+                كلمة مرور الدخول
+              </label>
+              <input
+                id="inbox-password"
+                type="password"
+                autoComplete="current-password"
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder="أدخل كلمة المرور..."
+                disabled={authLoading}
+                className="w-full rounded-xl border border-white/20 bg-[#04251C] px-4 py-3 text-base text-white placeholder:text-white/40 focus:border-[#C9A44C] focus:outline-none focus:ring-2 focus:ring-[#C9A44C]/30"
+              />
+            </div>
+
+            {authError && (
+              <div className="rounded-xl border border-red-400/50 bg-red-950/60 px-3.5 py-2.5 text-xs text-red-100 leading-relaxed">
+                {authError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={authLoading || !passwordInput.trim()}
+              className="w-full rounded-xl bg-[#C9A44C] hover:bg-[#d6b35e] disabled:bg-white/20 disabled:text-white/50 text-[#04251C] font-bold py-3 text-sm transition cursor-pointer"
+            >
+              {authLoading ? "جاري التحقق..." : "دخول إلى الصندوق"}
+            </button>
+          </form>
+
+          <p className="mt-6 text-center text-[11px] text-white/50">
+            رَدّك — <span dir="ltr">raddak.app</span>
+          </p>
+        </div>
+      </main>
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Readiness Items
+  // -------------------------------------------------------------------------
+  const readinessItems = readiness
+    ? [
+        { key: "gemini", label: "الذكاء الاصطناعي (Gemini)", ready: readiness.gemini, pendingNote: "ناقص" },
+        {
+          key: "redis",
+          label: "التخزين الدائم (Upstash Redis)",
+          ready: readiness.redis,
+          pendingNote: "يعمل بالذاكرة المؤقتة",
+        },
+        {
+          key: "verifyToken",
+          label: "رمز تحقق الويبهوك (WHATSAPP_VERIFY_TOKEN)",
+          ready: readiness.verifyToken,
+          pendingNote: "ناقص",
+        },
+        {
+          key: "phoneNumberId",
+          label: "معرّف رقم واتساب (WHATSAPP_PHONE_NUMBER_ID)",
+          ready: readiness.phoneNumberId,
+          pendingNote: "بانتظار ربط ميتا",
+        },
+        {
+          key: "accessToken",
+          label: "رمز وصول ميتا (WHATSAPP_ACCESS_TOKEN)",
+          ready: readiness.accessToken,
+          pendingNote: "بانتظار ربط ميتا",
+        },
+      ]
+    : [];
+
+  const readyCount = readinessItems.filter((i) => i.ready).length;
+  const totalUnread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+
+  return (
+    <div className="flex flex-col h-[100dvh] w-full max-w-full overflow-x-hidden bg-[#F6F8F7]">
+      {/* Top Emerald Header */}
+      <header className="shrink-0 bg-[#04251C] text-white border-b border-[#C9A44C]/40 px-3 sm:px-5 py-2.5">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <BrandMark size={32} />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-sm sm:text-base font-bold truncate">صندوق محادثات رَدّك</h1>
+                {totalUnread > 0 && (
+                  <span className="shrink-0 rounded-full bg-[#C9A44C] text-[#04251C] px-2 py-0.5 text-[10px] font-bold">
+                    {totalUnread} غير مقروءة
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 text-[10px] sm:text-[11px] text-white/75 flex-wrap">
+                <span
+                  data-testid="storage-mode"
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
+                    storageMode === "redis"
+                      ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
+                      : "bg-amber-500/20 text-[#E5CC8C] border border-[#C9A44C]/50"
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      storageMode === "redis" ? "bg-emerald-400" : "bg-[#C9A44C]"
+                    }`}
+                  />
+                  {storageMode === "redis" ? "Redis متصل (redis)" : "ذاكرة مؤقتة (memory)"}
+                </span>
+                <span className="hidden sm:inline text-white/50">•</span>
+                <span className="hidden sm:inline" dir="ltr">
+                  {defaultStoreSlug}
+                </span>
+                {lastSyncedAt && (
+                  <span className="hidden md:inline text-white/50">
+                    • آخر تحديث {formatTimeRiyadh(lastSyncedAt)}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSetupBannerOpen((v) => !v)}
+              className="rounded-lg border border-[#C9A44C]/50 bg-[#063B2C] hover:bg-[#084d3a] px-2.5 py-1.5 text-[11px] font-medium text-[#E5CC8C] transition cursor-pointer whitespace-nowrap"
+            >
+              حالة الربط ({readyCount}/{readinessItems.length || 5})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void fetchConversations();
+                if (selectedPhone) void fetchThread(selectedPhone);
+              }}
+              aria-label="تحديث"
+              className="rounded-lg border border-white/15 bg-white/10 hover:bg-white/20 px-2 py-1.5 text-[11px] transition cursor-pointer"
+            >
+              ↻
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="rounded-lg border border-white/15 bg-white/10 hover:bg-red-900/60 px-2.5 py-1.5 text-[11px] transition cursor-pointer whitespace-nowrap"
+            >
+              خروج
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Collapsible Setup Status Banner */}
+      {setupBannerOpen && readiness && (
+        <section className="shrink-0 border-b border-[#C9A44C]/35 bg-[#063B2C] text-white px-3 sm:px-5 py-3">
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <p className="text-xs font-semibold text-[#E5CC8C]">
+              حالة جاهزية الربط والتشغيل (بدون عرض أي مفاتيح سرية)
+            </p>
+            <button
+              type="button"
+              onClick={() => setSetupBannerOpen(false)}
+              className="text-[11px] text-white/70 hover:text-white cursor-pointer"
+            >
+              إخفاء ✕
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+            {readinessItems.map((item) => (
+              <div
+                key={item.key}
+                className={`rounded-lg border px-2.5 py-2 text-[11px] flex items-center justify-between gap-2 min-w-0 ${
+                  item.ready
+                    ? "border-emerald-400/35 bg-emerald-500/10 text-emerald-100"
+                    : "border-[#C9A44C]/55 bg-[#C9A44C]/15 text-[#E5CC8C]"
+                }`}
+              >
+                <span className="truncate">{item.label}</span>
+                <span className="shrink-0 font-semibold whitespace-nowrap">
+                  {item.ready ? "✅ جاهز" : `⏳ ${item.pendingNote}`}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Main Master-Detail Workspace */}
+      <div className="flex-1 min-h-0 w-full grid grid-cols-1 md:grid-cols-[340px_1fr] lg:grid-cols-[380px_1fr] overflow-hidden">
+        {/* Conversation List Pane */}
+        <aside
+          className={`${
+            selectedPhone ? "hidden md:flex" : "flex"
+          } flex-col min-h-0 min-w-0 border-l border-[#E3EAE7] bg-white overflow-hidden`}
+        >
+          <div className="shrink-0 px-3.5 py-2.5 border-b border-[#E3EAE7] bg-[#F6F8F7] flex items-center justify-between">
+            <span className="text-xs font-bold text-[#04251C]">
+              المحادثات ({conversations.length})
+            </span>
+            <span className="text-[10px] text-[#4D615A]">تحديث تلقائي كل 4 ثوانٍ</span>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#E3EAE7]">
+            {listLoading && conversations.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#4D615A]">جاري تحميل المحادثات...</div>
+            ) : conversations.length === 0 ? (
+              <div className="p-6 text-center space-y-2">
+                <p className="text-sm font-semibold text-[#04251C]">لا توجد محادثات واتساب بعد</p>
+                <p className="text-xs text-[#4D615A] leading-relaxed">
+                  فور وصول أول رسالة على رقم واتساب المرتبط ستظهر هنا مباشرة مع إمكانية الإيقاف والرد البشري.
+                </p>
+              </div>
+            ) : (
+              conversations.map((conv) => {
+                const isSelected = conv.phone === selectedPhone;
+                return (
+                  <button
+                    key={conv.phone}
+                    type="button"
+                    onClick={() => setSelectedPhone(conv.phone)}
+                    className={`w-full text-right px-3.5 py-3 transition cursor-pointer flex flex-col gap-1.5 min-w-0 ${
+                      isSelected
+                        ? "bg-[#063B2C]/8 border-r-4 border-r-[#C9A44C]"
+                        : "hover:bg-[#F6F8F7]"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-bold text-[#04251C] truncate">
+                          {conv.customerName || formatPhoneDisplay(conv.phone)}
+                        </p>
+                        {conv.customerName && (
+                          <p className="text-[11px] text-[#4D615A] font-mono truncate" dir="ltr" style={{ textAlign: "right" }}>
+                            {formatPhoneDisplay(conv.phone)}
+                          </p>
+                        )}
+                      </div>
+                      <span className="shrink-0 text-[10px] text-[#4D615A] whitespace-nowrap">
+                        {formatListTimestamp(conv.lastMessageAt)}
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-[#4D615A] truncate">{conv.lastMessageText || "—"}</p>
+
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          conv.aiPaused
+                            ? "bg-[#C9A44C]/20 text-[#7A5D12] border border-[#C9A44C]/50"
+                            : "bg-emerald-50 text-[#063B2C] border border-emerald-200"
+                        }`}
+                      >
+                        {conv.aiPaused ? "⏸️ متوقف / تدخل بشري" : "🤖 الرد الذكي يعمل"}
+                      </span>
+
+                      {conv.unreadCount > 0 && (
+                        <span className="shrink-0 min-w-[20px] h-5 rounded-full bg-[#063B2C] text-white text-[10px] font-bold flex items-center justify-center px-1.5">
+                          {conv.unreadCount}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
+        {/* Active Conversation Thread Pane */}
+        <section
+          className={`${
+            selectedPhone ? "flex" : "hidden md:flex"
+          } flex-col min-h-0 min-w-0 bg-[#EFEAE2] overflow-hidden`}
+        >
+          {!selectedPhone ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#F6F8F7]">
+              <div className="w-12 h-12 rounded-2xl bg-[#04251C] text-[#E5CC8C] flex items-center justify-center text-2xl shadow-sm">
+                💬
+              </div>
+              <h2 className="mt-3 text-base font-bold text-[#04251C]">اختر محادثة لعرض التفاصيل</h2>
+              <p className="mt-1 text-xs text-[#4D615A] max-w-xs leading-relaxed">
+                يمكنك متابعة ردود مساعد رَدّك الذكي، وإيقافه بضغطة زر للرد مباشرة على العميل.
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Thread Header with Prominent AI Pause/Resume Toggle */}
+              <div className="shrink-0 bg-white border-b border-[#E3EAE7] px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPhone(null)}
+                    aria-label="العودة للمحادثات"
+                    className="md:hidden shrink-0 rounded-lg border border-[#E3EAE7] bg-[#F6F8F7] px-2.5 py-1.5 text-xs font-semibold text-[#04251C] cursor-pointer"
+                  >
+                    → المحادثات
+                  </button>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold text-[#04251C] truncate">
+                      {activeConversation?.customerName || formatPhoneDisplay(selectedPhone)}
+                    </h2>
+                    <div className="flex items-center gap-2 flex-wrap text-[11px] text-[#4D615A]">
+                      <a
+                        href={`tel:+${selectedPhone}`}
+                        dir="ltr"
+                        className="font-mono hover:underline"
+                      >
+                        {formatPhoneDisplay(selectedPhone)}
+                      </a>
+                      {activeConversation?.aiPaused && (
+                        <span className="text-[#7A5D12] font-semibold">
+                          • {describePausedReason(activeConversation.pausedReason)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {activeConversation && (
+                  <button
+                    type="button"
+                    onClick={handleToggleAi}
+                    disabled={toggleBusy}
+                    className={`shrink-0 rounded-xl px-3 py-2 text-xs font-bold transition cursor-pointer border whitespace-nowrap ${
+                      activeConversation.aiPaused
+                        ? "bg-[#063B2C] hover:bg-[#04251C] text-white border-[#04251C]"
+                        : "bg-[#C9A44C]/20 hover:bg-[#C9A44C]/35 text-[#04251C] border-[#C9A44C]"
+                    } disabled:opacity-50`}
+                  >
+                    {toggleBusy
+                      ? "جاري التحديث..."
+                      : activeConversation.aiPaused
+                        ? "▶️ استئناف الرد الذكي"
+                        : "⏸️ إيقاف الرد الذكي"}
+                  </button>
+                )}
+              </div>
+
+              {/* Status Feedback Alerts */}
+              {(actionError || actionSuccess) && (
+                <div className="shrink-0 px-3 pt-2 space-y-1.5">
+                  {actionError && (
+                    <div className="rounded-xl border border-red-300 bg-red-50 text-red-900 px-3 py-2 text-xs leading-relaxed">
+                      {actionError}
+                    </div>
+                  )}
+                  {actionSuccess && (
+                    <div className="rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-950 px-3 py-2 text-xs leading-relaxed">
+                      {actionSuccess}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Messages Stream */}
+              <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-4 space-y-3 wa-chat-wallpaper">
+                {threadLoading && messages.length === 0 ? (
+                  <div className="text-center text-xs text-[#4D615A] py-8">جاري تحميل الرسائل...</div>
+                ) : messages.length === 0 ? (
+                  <div className="text-center text-xs text-[#4D615A] py-8">
+                    لا توجد رسائل مسجلة في هذه المحادثة.
+                  </div>
+                ) : (
+                  messages.map((msg) => {
+                    const isCustomer = msg.sender === "customer";
+                    const isHuman = msg.sender === "human";
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`flex flex-col ${isCustomer ? "items-start" : "items-end"}`}
+                      >
+                        <div
+                          className={`max-w-[88%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 shadow-xs text-sm leading-relaxed break-words border ${
+                            isCustomer
+                              ? "bg-white text-[#04251C] border-black/5 rounded-tr-xs"
+                              : isHuman
+                                ? "bg-[#FFF8E6] text-[#04251C] border-[#C9A44C]/60 rounded-tl-xs"
+                                : "bg-[#E6F4EE] text-[#04251C] border-[#063B2C]/15 rounded-tl-xs"
+                          }`}
+                        >
+                          <div className="mb-1 flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                isCustomer
+                                  ? "bg-slate-100 text-slate-700"
+                                  : isHuman
+                                    ? "bg-[#C9A44C]/25 text-[#664C09]"
+                                    : "bg-[#063B2C] text-white"
+                              }`}
+                            >
+                              {isCustomer
+                                ? "👤 العميل"
+                                : isHuman
+                                  ? "👨‍💼 رد بشري (فريق رَدّك)"
+                                  : "🤖 مساعد رَدّك (AI)"}
+                            </span>
+                            {msg.handedOff && (
+                              <span className="rounded-full bg-amber-100 border border-amber-300 text-amber-900 px-2 py-0.5 text-[10px] font-semibold">
+                                تحويل للفريق
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="whitespace-pre-wrap break-words">
+                            {renderMessageText(msg.text)}
+                          </div>
+
+                          <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-[#4D615A]">
+                            <span>{formatTimeRiyadh(msg.timestamp)}</span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Human Reply Composer */}
+              <form
+                onSubmit={handleSendReply}
+                className="shrink-0 bg-white border-t border-[#E3EAE7] p-2.5 sm:p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[#4D615A] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={keepAiActive}
+                      onChange={(e) => setKeepAiActive(e.target.checked)}
+                      className="rounded border-slate-300 accent-[#063B2C]"
+                    />
+                    <span>إبقاء الرد الذكي مفعّلاً بعد الإرسال</span>
+                  </label>
+                  {readiness && (!readiness.phoneNumberId || !readiness.accessToken) && (
+                    <span className="text-[10px] font-semibold text-[#7A5D12]">
+                      بانتظار ربط مفاتيح ميتا للإرسال الفعلي
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-end gap-2 min-w-0">
+                  <textarea
+                    rows={2}
+                    value={replyText}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    placeholder="اكتب ردك البشري لإرساله مباشرة عبر واتساب..."
+                    disabled={sendingReply}
+                    className="flex-1 min-w-0 resize-none rounded-xl border border-[#E3EAE7] bg-[#F6F8F7] px-3 py-2 text-base sm:text-sm text-[#04251C] placeholder:text-[#4D615A]/70 focus:border-[#063B2C] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#063B2C]/20"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingReply || !replyText.trim()}
+                    className="shrink-0 rounded-xl bg-[#063B2C] hover:bg-[#04251C] disabled:bg-slate-300 text-white px-4 py-3 text-xs sm:text-sm font-bold transition cursor-pointer whitespace-nowrap"
+                  >
+                    {sendingReply ? "جاري الإرسال..." : "إرسال"}
+                  </button>
+                </div>
+              </form>
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
