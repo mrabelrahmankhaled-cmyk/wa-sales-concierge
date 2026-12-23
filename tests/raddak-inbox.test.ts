@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 import {
   buildSystemPrompt,
   clearSessionHistory,
+  getToolDeclarationsForStore,
   isRaddakSalesStore,
   resetModelCooldowns,
   runSalesAgent,
@@ -882,5 +883,80 @@ describe("13. Webhook Takeover, Escalation Auto-Pause, Media Handling & Auth Rou
     assert.equal(sentGraph[1].body.recipient, undefined);
     const convPhone = await getInboxConversation("201012345678");
     assert.equal(convPhone?.phone, "201012345678");
+  });
+
+  it("removes e-commerce SKU wording from raddak-sales tools/fallbacks and silences unsupported Meta events", async () => {
+    const store = loadStore("raddak-sales");
+    const tools = getToolDeclarationsForStore(store);
+    assert.equal(tools.some((t) => t.name === "get_product_by_code"), false);
+    const toolsJson = JSON.stringify(tools);
+    for (const forbidden of ["B039", "خاتم", "عيار", "engraving", "karat"]) {
+      assert.equal(toolsJson.includes(forbidden), false, `raddak-sales tools leaked ${forbidden}`);
+    }
+
+    const sentGraph: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch: typeof fetch = async (url, init) => {
+      sentGraph.push({
+        url: String(url),
+        body: JSON.parse(String(init?.body ?? "{}")),
+      });
+      return new Response(JSON.stringify({ messages: [{ id: `wamid.OUT_${sentGraph.length}` }] }), {
+        status: 200,
+      });
+    };
+
+    // Real user image on raddak-sales -> polite Raddak text-only reply (NO B039 / كود القطعة!)
+    await handleWhatsAppWebhookPost(
+      createMetaMediaPayload({
+        phoneNumberId: PHONE_ID,
+        from: "966559991111",
+        id: "wamid.IMG_RDK",
+        type: "image",
+      }),
+      { fetchImpl: mockFetch }
+    );
+    assert.equal(sentGraph.length, 1);
+    const mediaReply = String((sentGraph[0].body.text as { body: string }).body);
+    assert.ok(mediaReply.includes("رَدّك"));
+    assert.ok(mediaReply.includes("الرسائل النصية"));
+    assert.equal(mediaReply.includes("B039"), false);
+    assert.equal(mediaReply.includes("كود القطعة"), false);
+
+    // Meta unsupported OTP/system event -> logged silently, ZERO outbound reply sent!
+    const unsupportedPayload = {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "1492891068919093",
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                metadata: { phone_number_id: PHONE_ID },
+                messages: [
+                  {
+                    from: "447723442982",
+                    id: "wamid.UNSUP_OTP",
+                    timestamp: "1760000010",
+                    type: "unsupported",
+                    errors: [{ code: 131051, title: "Message type unknown" }],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const unsupRes = await handleWhatsAppWebhookPost(unsupportedPayload, {
+      fetchImpl: mockFetch,
+    });
+    assert.equal(unsupRes.replies.length, 0);
+    assert.equal(sentGraph.length, 1, "Must NEVER send a reply to type: unsupported");
+    const unsupMsgs = await getInboxMessages("447723442982");
+    assert.equal(unsupMsgs.length, 1);
+    assert.equal(unsupMsgs[0].text, "[رسالة نظام / محتوى غير مدعوم من ميتا]");
   });
 });

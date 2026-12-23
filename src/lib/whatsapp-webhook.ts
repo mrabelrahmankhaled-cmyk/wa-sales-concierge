@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   buildWhatsAppDelayFallbackReply,
   getSessionTurns,
+  isRaddakSalesStore,
   runSalesAgent,
   WEBHOOK_AI_BUDGET_MS,
   type GenAIClientLike,
@@ -25,6 +26,20 @@ import { resolveWhatsAppTenant } from "./whatsappTenants";
 
 const GRAPH_SEND_TIMEOUT_MS = 5000;
 const NON_TEXT_INBOX_LABEL = "[رسالة صوتية / وسائط]";
+const SYSTEM_EVENT_INBOX_LABEL = "[رسالة نظام / محتوى غير مدعوم من ميتا]";
+const REACTION_INBOX_LABEL = "[تفاعل على رسالة]";
+
+const SILENT_SYSTEM_MESSAGE_TYPES = new Set([
+  "unsupported",
+  "system",
+  "reaction",
+  "ephemeral",
+  "unknown",
+]);
+
+function isSilentSystemMessageType(type: string): boolean {
+  return SILENT_SYSTEM_MESSAGE_TYPES.has(type.trim().toLowerCase());
+}
 
 /** Clears in-memory dedup and inbox fallbacks (test helper; Redis keys are TTL-managed). */
 export function resetWebhookDeduplication(): void {
@@ -140,8 +155,19 @@ export function extractWhatsAppMessages(payload: unknown): ExtractedWhatsAppMess
 
         const type = nonEmptyString(msg.type) ?? "unknown";
         const textObj = asRecord(msg.text);
-        const textBody =
-          type === "text" && typeof textObj?.body === "string" ? textObj.body : undefined;
+        let textBody: string | undefined;
+        if (type === "text" && typeof textObj?.body === "string") {
+          textBody = textObj.body;
+        } else if (type === "button") {
+          const btnObj = asRecord(msg.button);
+          textBody = nonEmptyString(btnObj?.text) ?? nonEmptyString(btnObj?.payload);
+        } else if (type === "interactive") {
+          const interactiveObj = asRecord(msg.interactive);
+          const buttonReply = interactiveObj ? asRecord(interactiveObj.button_reply) : null;
+          const listReply = interactiveObj ? asRecord(interactiveObj.list_reply) : null;
+          textBody =
+            nonEmptyString(buttonReply?.title) ?? nonEmptyString(listReply?.title);
+        }
 
         const matchedContact =
           contacts.find(
@@ -315,6 +341,9 @@ export function getWebhookDefaultDependencies(): WebhookDependencies | undefined
 
 function buildNonTextReply(store: LoadedStore): string {
   const { config } = store;
+  if (isRaddakSalesStore(config)) {
+    return `يا هلا وحياك الله في *رَدّك* 🌿\nحالياً أقدر أخدمك عبر الرسائل النصية فقط 🙏 ياليت ترسل استفسارك عن باقة العيادات أو طلب النسخة التجريبية كتابةً، وأبشر بالرد الفوري!`;
+  }
   if (isClinicStore(config)) {
     const contact = isDemoStore(config) ? "" : `، أو تواصلوا مباشرة مع الاستقبال على ${config.humanHandoffPhone}`;
     return `يا هلا ومرحباً بكم في ${config.storeName} 🌿\nحالياً أقدر أخدمكم عبر الرسائل النصية فقط 🙏 ياليت ترسلون استفساركم أو طلب الحجز كتابةً${contact}.`;
@@ -374,8 +403,15 @@ export async function handleWhatsAppWebhookPost(
 
     processed += 1;
 
-    const isText = msg.type === "text" && Boolean(msg.textBody?.trim());
-    const inboundText = isText ? msg.textBody!.trim() : NON_TEXT_INBOX_LABEL;
+    const isText = Boolean(msg.textBody?.trim()) && (msg.type === "text" || msg.type === "button" || msg.type === "interactive");
+    const isSilentSystem = !isText && isSilentSystemMessageType(msg.type);
+    const inboundText = isText
+      ? msg.textBody!.trim()
+      : isSilentSystem
+        ? msg.type.trim().toLowerCase() === "reaction"
+          ? REACTION_INBOX_LABEL
+          : SYSTEM_EVENT_INBOX_LABEL
+        : NON_TEXT_INBOX_LABEL;
 
     // Fetch prior history before appending the current message so we can hydrate cold sessions.
     const priorInboxMsgs = await getInboxMessages(msg.from, redisOpts);
@@ -392,6 +428,15 @@ export async function handleWhatsAppWebhookPost(
       },
       redisOpts
     );
+
+    // Meta system / unsupported events (e.g. OTP error 131051, reactions): log only, never auto-reply.
+    if (isSilentSystem) {
+      logSafe("info", "whatsapp_turn", {
+        slug: tenant.slug,
+        status: "system_event_ignored",
+      });
+      continue;
+    }
 
     // Human takeover active: log inbound message, skip Gemini and skip all outbound replies.
     if (conversation.aiPaused) {

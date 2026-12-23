@@ -558,7 +558,76 @@ export const CLINIC_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   },
 ];
 
+/**
+ * Raddak B2B sales assistant tools: strictly scoped to Raddak's clinic SaaS plans, policies, and handoff.
+ * Never exposes e-commerce SKU / jewelry lookup tools.
+ */
+export const RADDAK_SALES_TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  {
+    name: "search_products",
+    description:
+      "Search Raddak's official clinic subscription offer and free 24-hour live demo details. MUST be called before quoting pricing or quota details.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: "Arabic or English keywords (e.g., 'باقة الإطلاق', 'تجربة مجانية').",
+        },
+        maxPrice: {
+          type: Type.NUMBER,
+          description: "Optional maximum monthly price in SAR.",
+        },
+        category: {
+          type: Type.STRING,
+          description: "Optional category filter (e.g., 'باقات الاشتراك', 'تجربة مجانية').",
+        },
+      },
+    },
+  },
+  {
+    name: "get_store_policy",
+    description:
+      "Retrieve official Raddak offer terms, Meta fee policy, free demo timeline, and sales team working hours.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        topic: {
+          type: Type.STRING,
+          enum: ["shipping", "installments", "returns", "working_hours", "all"],
+          description: "Requested info topic.",
+        },
+      },
+      required: ["topic"],
+    },
+  },
+  {
+    name: "escalate_to_human",
+    description:
+      "Escalate and hand off the conversation to Raddak's sales team. Call immediately when the clinic requests a phone call, multi-branch custom pricing, or a human representative.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        reason: {
+          type: Type.STRING,
+          description:
+            "Short reason for escalation (e.g., 'call_request', 'multi_branch_pricing', 'human_rep_request').",
+        },
+        customerSummary: {
+          type: Type.STRING,
+          description:
+            "Concise Arabic summary of the clinic's inquiry (clinic name, city, specialty, branches if known).",
+        },
+      },
+      required: ["reason", "customerSummary"],
+    },
+  },
+];
+
 export function getToolDeclarationsForStore(store: LoadedStore): FunctionDeclaration[] {
+  if (isRaddakSalesStore(store.config)) {
+    return RADDAK_SALES_TOOL_DECLARATIONS;
+  }
   return isClinicStore(store.config) ? CLINIC_TOOL_DECLARATIONS : SALES_TOOL_DECLARATIONS;
 }
 
@@ -704,6 +773,9 @@ ${personaLine}
 }
 
 export function buildPoliteFallbackReply(store: LoadedStore): string {
+  if (isRaddakSalesStore(store.config)) {
+    return `حياك الله في *رَدّك* 🌿\nنواجه حالياً ضغطاً مؤقتاً في المساعد الذكي، نعتذر منك 🙏\nياليت تعيد إرسال رسالتك بعد لحظات، أو تتواصل مباشرة مع فريق رَدّك على الرقم: ${store.config.humanHandoffPhone}`;
+  }
   if (isClinicStore(store.config)) {
     const contact = store.config.isDemo
       ? "."
@@ -1184,6 +1256,10 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
     finalReply = `${String(bookingCall?.result.summary ?? "")}
 
 تم تسجيل طلبك وسيتواصل معك الاستقبال لتأكيد الموعد النهائي 🌿`.trim();
+  } else if (!finalReply && isRaddakSalesStore(store.config)) {
+    finalReply = handedOff
+      ? `تم تحويل طلبك لفريق *رَدّك*، وسيتواصلون معك قريباً. كما يمكنك التواصل مباشرة على ${store.config.humanHandoffPhone}.`
+      : `حياك الله في *رَدّك* 🌿 يسعدني أخدمك بتفاصيل باقة العيادات وعرض الإطلاق أو تجهيز نسخة تجريبية مجانية لعيادتك.`;
   } else if (!finalReply && isClinicStore(store.config)) {
     finalReply = handedOff
       ? store.config.isDemo
