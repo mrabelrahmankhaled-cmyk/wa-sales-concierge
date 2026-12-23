@@ -19,6 +19,7 @@ import {
 } from "../src/lib/inbox-auth";
 import {
   claimWaMessageId,
+  deleteInboxConversation,
   getInboxConversation,
   getInboxMessages,
   getInboxStorageMode,
@@ -44,6 +45,7 @@ import { flushBackgroundTasks } from "../src/lib/backgroundTasks";
 import { DELETE as authDELETE, POST as authPOST } from "../src/app/api/inbox/auth/route";
 import { GET as listConversationsGET } from "../src/app/api/inbox/conversations/route";
 import {
+  DELETE as conversationDELETE,
   GET as conversationDetailGET,
   PATCH as conversationPATCH,
 } from "../src/app/api/inbox/conversations/[phone]/route";
@@ -218,6 +220,21 @@ function createMockRedis() {
       const sorted = [...z.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]);
       return new Response(JSON.stringify({ result: sorted.slice(start, stop + 1) }), { status: 200 });
     }
+    if (op === "DEL") {
+      let deleted = 0;
+      for (const k of cmd.slice(1).map(String)) {
+        if (kv.delete(k)) deleted += 1;
+        if (lists.delete(k)) deleted += 1;
+      }
+      return new Response(JSON.stringify({ result: deleted }), { status: 200 });
+    }
+    if (op === "ZREM") {
+      const key = String(cmd[1]);
+      const member = String(cmd[2]);
+      const z = zsets.get(key);
+      const removed = z?.delete(member) ? 1 : 0;
+      return new Response(JSON.stringify({ result: removed }), { status: 200 });
+    }
     return new Response(JSON.stringify({ result: null }), { status: 200 });
   };
 
@@ -381,6 +398,13 @@ describe("12. Persistent Inbox Store (Memory & Upstash/KV Redis REST)", () => {
     const msgs = await getInboxMessages("966559990001", { fetchImpl: redis.fetchImpl });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].text, "مرحبا");
+
+    // Delete removes conversation, messages, and sorted-set index entry from Redis
+    const deleted = await deleteInboxConversation("966559990001", { fetchImpl: redis.fetchImpl });
+    assert.equal(deleted, true);
+    assert.equal(await getInboxConversation("966559990001", { fetchImpl: redis.fetchImpl }), null);
+    assert.equal((await getInboxMessages("966559990001", { fetchImpl: redis.fetchImpl })).length, 0);
+    assert.equal((await listInboxConversations(20, { fetchImpl: redis.fetchImpl })).length, 0);
   });
 });
 
@@ -958,5 +982,71 @@ describe("13. Webhook Takeover, Escalation Auto-Pause, Media Handling & Auth Rou
     const unsupMsgs = await getInboxMessages("447723442982");
     assert.equal(unsupMsgs.length, 1);
     assert.equal(unsupMsgs[0].text, "[رسالة نظام / محتوى غير مدعوم من ميتا]");
+  });
+
+  it("DELETE /api/inbox/conversations/[phone] enforces auth, returns 404 when absent, and permanently deletes", async () => {
+    const token = createInboxSessionToken();
+    const cookieHeader = `${INBOX_COOKIE_NAME}=${token}`;
+
+    // Unauthorized => 401
+    const unauth = await conversationDELETE(
+      new NextRequest("http://localhost/api/inbox/conversations/447723442982", {
+        method: "DELETE",
+      }),
+      { params: Promise.resolve({ phone: "447723442982" }) }
+    );
+    assert.equal(unauth.status, 401);
+
+    // Absent => 404
+    const missing = await conversationDELETE(
+      new NextRequest("http://localhost/api/inbox/conversations/447723442982", {
+        method: "DELETE",
+        headers: { Cookie: cookieHeader },
+      }),
+      { params: Promise.resolve({ phone: "447723442982" }) }
+    );
+    assert.equal(missing.status, 404);
+
+    // Seed numeric phone + BSUID conversations and delete both
+    await recordInboundMessage({
+      phone: "447723442982",
+      storeSlug: "raddak-sales",
+      text: "[رسالة نظام / محتوى غير مدعوم من ميتا]",
+      phoneNumberId: PHONE_ID,
+    });
+    await recordInboundMessage({
+      phone: "EG.2822989438149571",
+      storeSlug: "raddak-sales",
+      text: "السلام عليكم",
+      phoneNumberId: PHONE_ID,
+    });
+
+    const del1 = await conversationDELETE(
+      new NextRequest("http://localhost/api/inbox/conversations/447723442982", {
+        method: "DELETE",
+        headers: { Cookie: cookieHeader },
+      }),
+      { params: Promise.resolve({ phone: "447723442982" }) }
+    );
+    assert.equal(del1.status, 200);
+    assert.deepEqual(await del1.json(), { ok: true, deleted: true, phone: "447723442982" });
+
+    const del2 = await conversationDELETE(
+      new NextRequest("http://localhost/api/inbox/conversations/EG.2822989438149571", {
+        method: "DELETE",
+        headers: { Cookie: cookieHeader },
+      }),
+      { params: Promise.resolve({ phone: "EG.2822989438149571" }) }
+    );
+    assert.equal(del2.status, 200);
+
+    const getAfter = await conversationDetailGET(
+      new NextRequest("http://localhost/api/inbox/conversations/447723442982", {
+        headers: { Cookie: cookieHeader },
+      }),
+      { params: Promise.resolve({ phone: "447723442982" }) }
+    );
+    assert.equal(getAfter.status, 404);
+    assert.equal((await listInboxConversations()).length, 0);
   });
 });

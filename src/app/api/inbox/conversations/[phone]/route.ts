@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { clearSessionHistory } from "@/lib/agent";
 import { requireInboxAuth } from "@/lib/inbox-auth";
 import {
+  deleteInboxConversation,
+  getInboxConversation,
   getInboxConversationDetail,
   getInboxStorageMode,
   normalizeWhatsAppPhone,
@@ -87,6 +90,39 @@ export async function PATCH(
 
   return NextResponse.json(
     { ok: true, conversation },
+    { status: 200, headers: { "Cache-Control": "no-store" } }
+  );
+}
+
+export async function DELETE(
+  request: NextRequest,
+  context: { params: Promise<{ phone: string }> }
+): Promise<NextResponse> {
+  const authError = requireInboxAuth(request);
+  if (authError) return authError;
+
+  const { phone: rawPhone } = await context.params;
+  const phone = normalizeWhatsAppPhone(decodeURIComponent(rawPhone));
+  if (!phone) {
+    return NextResponse.json({ ok: false, error: "رقم الهاتف غير صالح." }, { status: 400 });
+  }
+
+  const existing = await getInboxConversation(phone);
+  if (!existing) {
+    return NextResponse.json({ ok: false, error: "المحادثة غير موجودة." }, { status: 404 });
+  }
+
+  if (existing.phoneNumberId) {
+    clearSessionHistory(existing.storeSlug, `wa:${existing.phoneNumberId}:${phone}`);
+  }
+
+  const deleted = await deleteInboxConversation(phone);
+  if (!deleted) {
+    return NextResponse.json({ ok: false, error: "المحادثة غير موجودة." }, { status: 404 });
+  }
+
+  return NextResponse.json(
+    { ok: true, deleted: true, phone },
     { status: 200, headers: { "Cache-Control": "no-store" } }
   );
 }

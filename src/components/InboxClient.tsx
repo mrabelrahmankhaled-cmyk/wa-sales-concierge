@@ -146,6 +146,8 @@ export default function InboxClient({
   const [listLoading, setListLoading] = useState(false);
   const [threadLoading, setThreadLoading] = useState(false);
   const [toggleBusy, setToggleBusy] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [replyText, setReplyText] = useState("");
   const [keepAiActive, setKeepAiActive] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
@@ -243,6 +245,7 @@ export default function InboxClient({
   }, [authenticated, fetchConversations, fetchThread]);
 
   useEffect(() => {
+    setConfirmDeleteOpen(false);
     if (selectedPhone && authenticated) {
       setActionError(null);
       setActionSuccess(null);
@@ -326,6 +329,38 @@ export default function InboxClient({
       setActionError("تعذر الاتصال بالخادم لتحديث الحالة.");
     } finally {
       setToggleBusy(false);
+    }
+  }
+
+  async function handleDeleteConversation() {
+    const targetPhone = activeConversation?.phone || selectedPhone;
+    if (!targetPhone || deleteBusy) return;
+    setDeleteBusy(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const res = await fetch(
+        `/api/inbox/conversations/${encodeURIComponent(targetPhone)}`,
+        { method: "DELETE" }
+      );
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setActionError(data?.error || "تعذر حذف المحادثة.");
+        return;
+      }
+      setConversations((prev) => prev.filter((c) => c.phone !== targetPhone));
+      setSelectedPhone(null);
+      setActiveConversation(null);
+      setMessages([]);
+      setConfirmDeleteOpen(false);
+    } catch {
+      setActionError("تعذر الاتصال بالخادم لحذف المحادثة.");
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -722,24 +757,62 @@ export default function InboxClient({
                 </div>
 
                 {activeConversation && (
-                  <button
-                    type="button"
-                    onClick={handleToggleAi}
-                    disabled={toggleBusy}
-                    className={`shrink-0 rounded-xl px-3 py-2 text-xs font-bold transition cursor-pointer border whitespace-nowrap ${
-                      activeConversation.aiPaused
-                        ? "bg-[#063B2C] hover:bg-[#04251C] text-white border-[#04251C]"
-                        : "bg-[#C9A44C]/20 hover:bg-[#C9A44C]/35 text-[#04251C] border-[#C9A44C]"
-                    } disabled:opacity-50`}
-                  >
-                    {toggleBusy
-                      ? "جاري التحديث..."
-                      : activeConversation.aiPaused
-                        ? "▶️ استئناف الرد الذكي"
-                        : "⏸️ إيقاف الرد الذكي"}
-                  </button>
+                  <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleToggleAi}
+                      disabled={toggleBusy}
+                      className={`shrink-0 rounded-xl px-3 py-2 text-xs font-bold transition cursor-pointer border whitespace-nowrap ${
+                        activeConversation.aiPaused
+                          ? "bg-[#063B2C] hover:bg-[#04251C] text-white border-[#04251C]"
+                          : "bg-[#C9A44C]/20 hover:bg-[#C9A44C]/35 text-[#04251C] border-[#C9A44C]"
+                      } disabled:opacity-50`}
+                    >
+                      {toggleBusy
+                        ? "جاري التحديث..."
+                        : activeConversation.aiPaused
+                          ? "▶️ استئناف الرد الذكي"
+                          : "⏸️ إيقاف الرد الذكي"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteOpen((v) => !v)}
+                      disabled={deleteBusy}
+                      aria-label="حذف المحادثة"
+                      className="shrink-0 rounded-xl px-2.5 py-2 text-xs font-bold transition cursor-pointer border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 whitespace-nowrap disabled:opacity-50"
+                    >
+                      🗑️ حذف
+                    </button>
+                  </div>
                 )}
               </div>
+
+              {/* Inline Delete Confirmation Strip */}
+              {confirmDeleteOpen && activeConversation && (
+                <div className="shrink-0 bg-red-50 border-b border-red-200 px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-red-900">
+                  <span className="font-semibold">
+                    حذف هذه المحادثة وكل رسائلها نهائياً من قاعدة البيانات؟
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleDeleteConversation}
+                      disabled={deleteBusy}
+                      className="rounded-lg bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 font-bold transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      {deleteBusy ? "جاري الحذف..." : "تأكيد الحذف"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteOpen(false)}
+                      disabled={deleteBusy}
+                      className="rounded-lg border border-red-200 bg-white hover:bg-red-100 text-red-800 px-3 py-1.5 font-medium transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Status Feedback Alerts */}
               {(actionError || actionSuccess) && (

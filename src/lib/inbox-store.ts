@@ -497,3 +497,26 @@ export async function updateInboxConversationState(
   await saveConversation(updated, scoreMs, options);
   return cloneConversation(updated);
 }
+
+/**
+ * Permanently deletes a conversation, its stored messages, and its index entry
+ * from both Upstash Redis (when configured) and the in-memory fallback store.
+ */
+export async function deleteInboxConversation(
+  phone: string,
+  options?: InboxStoreOptions
+): Promise<boolean> {
+  const normPhone = normalizeWhatsAppPhone(phone);
+  if (!normPhone) return false;
+
+  const existing = await getInboxConversation(normPhone, options);
+  memoryConversations.delete(normPhone);
+  memoryMessages.delete(normPhone);
+
+  if (getRedisConfig()) {
+    await redisCommand(["DEL", convKey(normPhone), msgsKey(normPhone)], options);
+    await redisCommand(["ZREM", CONVS_INDEX_KEY, normPhone], options);
+  }
+
+  return Boolean(existing);
+}
