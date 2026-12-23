@@ -11,6 +11,7 @@ import { resetDedupMemory } from "./dedup";
 import {
   claimWaMessageId,
   getInboxMessages,
+  isWhatsAppBsuid,
   normalizeWhatsAppPhone,
   recordInboundMessage,
   recordOutboundMessage,
@@ -195,10 +196,12 @@ export async function sendWhatsAppTextMessage(params: {
     return { ok: false, sent: false, error: "whatsapp_credentials_missing" };
   }
 
-  const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}/messages`;
+  const recipient = normalizeWhatsAppPhone(params.to) || params.to.trim();
+  const useBsuid = isWhatsAppBsuid(recipient);
+  const graphVersion = useBsuid ? "v27.0" : "v21.0";
+  const endpoint = `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(phoneId)}/messages`;
   const fetchFn = params.fetchImpl ?? getWebhookDefaultDependencies()?.fetchImpl ?? fetch;
   const started = Date.now();
-  const recipient = normalizeWhatsAppPhone(params.to) || params.to.trim();
 
   try {
     const response = await fetchFn(endpoint, {
@@ -210,7 +213,7 @@ export async function sendWhatsAppTextMessage(params: {
       body: JSON.stringify({
         messaging_product: "whatsapp",
         recipient_type: "individual",
-        to: recipient,
+        ...(useBsuid ? { recipient } : { to: recipient }),
         type: "text",
         text: {
           preview_url: true,

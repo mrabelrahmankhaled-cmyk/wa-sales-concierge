@@ -757,10 +757,13 @@ describe("13. Webhook Takeover, Escalation Auto-Pause, Media Handling & Auth Rou
       "US.13491208655302741918"
     );
 
-    const sentGraph: Array<Record<string, unknown>> = [];
+    const sentGraph: Array<{ url: string; body: Record<string, unknown> }> = [];
     setWebhookTestDependencies({
-      fetchImpl: async (_url, init) => {
-        sentGraph.push(JSON.parse(String(init?.body ?? "{}")));
+      fetchImpl: async (url, init) => {
+        sentGraph.push({
+          url: String(url),
+          body: JSON.parse(String(init?.body ?? "{}")),
+        });
         return new Response(JSON.stringify({ messages: [{ id: "wamid.V27_OUT" }] }), {
           status: 200,
         });
@@ -823,7 +826,9 @@ describe("13. Webhook Takeover, Escalation Auto-Pause, Media Handling & Auth Rou
     const convBsuid = await getInboxConversation("US.13491208655302741918");
     assert.equal(convBsuid?.customerName, "clinic_owner");
     assert.equal(sentGraph.length, 1);
-    assert.equal(sentGraph[0].to, "US.13491208655302741918");
+    assert.equal(sentGraph[0].url, `https://graph.facebook.com/v27.0/${PHONE_ID}/messages`);
+    assert.equal(sentGraph[0].body.recipient, "US.13491208655302741918");
+    assert.equal(sentGraph[0].body.to, undefined);
 
     // 2. Both numeric from and from_user_id present => prefers numeric phone number
     const dualIdPayload = {
@@ -872,7 +877,9 @@ describe("13. Webhook Takeover, Escalation Auto-Pause, Media Handling & Auth Rou
     await flushBackgroundTasks();
 
     assert.equal(sentGraph.length, 2);
-    assert.equal(sentGraph[1].to, "201012345678");
+    assert.equal(sentGraph[1].url, `https://graph.facebook.com/v21.0/${PHONE_ID}/messages`);
+    assert.equal(sentGraph[1].body.to, "201012345678");
+    assert.equal(sentGraph[1].body.recipient, undefined);
     const convPhone = await getInboxConversation("201012345678");
     assert.equal(convPhone?.phone, "201012345678");
   });

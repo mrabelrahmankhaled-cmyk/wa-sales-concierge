@@ -125,6 +125,11 @@ async function redisCommand(
 const ARABIC_INDIC_ZERO = 0x0660;
 const EXT_ARABIC_INDIC_ZERO = 0x06f0;
 
+/** True when `raw` is a Meta Business-Scoped User ID (BSUID), e.g. `EG.2822989438149571`. */
+export function isWhatsAppBsuid(raw: string): boolean {
+  return /^[A-Za-z]{2}\.[A-Za-z0-9]{4,64}$/.test(raw.trim());
+}
+
 /**
  * Normalizes a WhatsApp phone number to canonical digits (e.g. `9665XXXXXXXX`),
  * or preserves a Meta 2026 Business-Scoped User ID (BSUID) such as `US.13491208655302741918`.
@@ -133,8 +138,9 @@ const EXT_ARABIC_INDIC_ZERO = 0x06f0;
 export function normalizeWhatsAppPhone(raw: string): string {
   if (!raw) return "";
   const trimmed = raw.trim();
-  if (/^[A-Za-z]{2}\.\d{6,32}$/.test(trimmed)) {
-    return trimmed.toUpperCase();
+  const bsuidMatch = /^([A-Za-z]{2})\.([A-Za-z0-9]{4,64})$/.exec(trimmed);
+  if (bsuidMatch) {
+    return `${bsuidMatch[1].toUpperCase()}.${bsuidMatch[2]}`;
   }
   let ascii = "";
   for (const ch of trimmed) {

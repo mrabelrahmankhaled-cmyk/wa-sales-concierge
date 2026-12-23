@@ -19,9 +19,13 @@ interface InboxClientProps {
 
 const POLL_INTERVAL_MS = 4000;
 
+function isBsuidValue(value: string): boolean {
+  return /^[A-Za-z]{2}\.[A-Za-z0-9]{4,64}$/.test(value.trim());
+}
+
 function formatPhoneDisplay(phone: string): string {
   const trimmed = phone.trim();
-  if (/^[A-Za-z]{2}\.\d{6,32}$/.test(trimmed)) {
+  if (isBsuidValue(trimmed)) {
     return trimmed;
   }
   const digits = trimmed.replace(/\D/g, "");
@@ -695,13 +699,19 @@ export default function InboxClient({
                       {activeConversation?.customerName || formatPhoneDisplay(selectedPhone)}
                     </h2>
                     <div className="flex items-center gap-2 flex-wrap text-[11px] text-[#4D615A]">
-                      <a
-                        href={`tel:+${selectedPhone}`}
-                        dir="ltr"
-                        className="font-mono hover:underline"
-                      >
-                        {formatPhoneDisplay(selectedPhone)}
-                      </a>
+                      {isBsuidValue(selectedPhone) ? (
+                        <span dir="ltr" className="font-mono">
+                          {formatPhoneDisplay(selectedPhone)}
+                        </span>
+                      ) : (
+                        <a
+                          href={`tel:+${selectedPhone}`}
+                          dir="ltr"
+                          className="font-mono hover:underline"
+                        >
+                          {formatPhoneDisplay(selectedPhone)}
+                        </a>
+                      )}
                       {activeConversation?.aiPaused && (
                         <span className="text-[#7A5D12] font-semibold">
                           • {describePausedReason(activeConversation.pausedReason)}
