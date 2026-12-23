@@ -20,7 +20,11 @@ interface InboxClientProps {
 const POLL_INTERVAL_MS = 4000;
 
 function formatPhoneDisplay(phone: string): string {
-  const digits = phone.replace(/\D/g, "");
+  const trimmed = phone.trim();
+  if (/^[A-Za-z]{2}\.\d{6,32}$/.test(trimmed)) {
+    return trimmed;
+  }
+  const digits = trimmed.replace(/\D/g, "");
   if (digits.startsWith("966") && digits.length === 12) {
     return `+966 ${digits.slice(3, 5)} ${digits.slice(5, 8)} ${digits.slice(8)}`;
   }

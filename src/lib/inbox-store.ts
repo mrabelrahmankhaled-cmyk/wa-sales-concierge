@@ -126,13 +126,18 @@ const ARABIC_INDIC_ZERO = 0x0660;
 const EXT_ARABIC_INDIC_ZERO = 0x06f0;
 
 /**
- * Normalizes a WhatsApp phone number to canonical digits (e.g. `9665XXXXXXXX`).
- * Returns `""` if the result is not a valid 7–18 digit phone identifier.
+ * Normalizes a WhatsApp phone number to canonical digits (e.g. `9665XXXXXXXX`),
+ * or preserves a Meta 2026 Business-Scoped User ID (BSUID) such as `US.13491208655302741918`.
+ * Returns `""` if the result is neither a valid BSUID nor a 7–18 digit phone identifier.
  */
 export function normalizeWhatsAppPhone(raw: string): string {
   if (!raw) return "";
+  const trimmed = raw.trim();
+  if (/^[A-Za-z]{2}\.\d{6,32}$/.test(trimmed)) {
+    return trimmed.toUpperCase();
+  }
   let ascii = "";
-  for (const ch of raw) {
+  for (const ch of trimmed) {
     const code = ch.charCodeAt(0);
     if (code >= ARABIC_INDIC_ZERO && code <= ARABIC_INDIC_ZERO + 9) {
       ascii += String(code - ARABIC_INDIC_ZERO);

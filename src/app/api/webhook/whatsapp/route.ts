@@ -67,11 +67,24 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   try {
     payload = JSON.parse(rawBody);
   } catch {
+    logSafe("warn", "whatsapp_webhook", {
+      slug: check.candidateSlug,
+      status: 400,
+      reason: "invalid_json",
+    });
     return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
   }
 
   const parsed = WhatsAppWebhookPayloadSchema.safeParse(payload);
   if (!parsed.success) {
+    const issueSummary = parsed.error.issues
+      .map((i) => `${i.path.join(".") || "root"}:${i.code}`)
+      .join(",");
+    logSafe("warn", "whatsapp_webhook", {
+      slug: check.candidateSlug,
+      status: 400,
+      reason: `malformed_payload:${issueSummary}`,
+    });
     return NextResponse.json({ error: "Malformed webhook payload" }, { status: 400 });
   }
 

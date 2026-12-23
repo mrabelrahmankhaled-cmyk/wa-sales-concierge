@@ -34,63 +34,44 @@ export function resetWebhookDeduplication(): void {
 export const WhatsAppMessageSchema = z
   .object({
     id: z.string().min(1),
-    from: z.string().min(1),
-    timestamp: z.string().optional(),
-    type: z.string(),
+    from: z.string().nullable().optional(),
+    from_user_id: z.string().nullable().optional(),
+    timestamp: z.union([z.string(), z.number()]).nullable().optional(),
+    type: z.string().nullable().optional(),
     text: z
       .object({
-        body: z.string(),
+        body: z.string().nullable().optional(),
       })
+      .passthrough()
+      .nullable()
       .optional(),
   })
   .passthrough();
 
 export const WhatsAppContactSchema = z
   .object({
-    wa_id: z.string().optional(),
+    wa_id: z.string().nullable().optional(),
+    user_id: z.string().nullable().optional(),
     profile: z
       .object({
-        name: z.string().optional(),
+        name: z.string().nullable().optional(),
+        username: z.string().nullable().optional(),
       })
       .passthrough()
+      .nullable()
       .optional(),
   })
   .passthrough();
 
+/**
+ * Resilient top-level schema compatible with Meta WhatsApp Cloud API v21.0–v27.0 payloads
+ * (including nullable fields, BSUIDs, numeric timestamps, and non-message events such as
+ * statuses / security / account_update).
+ */
 export const WhatsAppWebhookPayloadSchema = z
   .object({
-    object: z.string().optional(),
-    entry: z
-      .array(
-        z
-          .object({
-            id: z.string().optional(),
-            changes: z
-              .array(
-                z
-                  .object({
-                    field: z.string().optional(),
-                    value: z
-                      .object({
-                        messaging_product: z.string().optional(),
-                        metadata: z
-                          .object({
-                            phone_number_id: z.string().optional(),
-                          })
-                          .passthrough()
-                          .optional(),
-                        contacts: z.array(WhatsAppContactSchema).optional(),
-                        messages: z.array(WhatsAppMessageSchema).optional(),
-                      })
-                      .passthrough(),
-                  })
-                  .passthrough()
-              )
-              .optional(),
-          })
-          .passthrough()
-      )
-      .optional(),
+    object: z.unknown().optional(),
+    entry: z.array(z.unknown()).nullable().optional(),
   })
   .passthrough();
 
@@ -103,30 +84,79 @@ export interface ExtractedWhatsAppMessage {
   customerName?: string;
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const t = value.trim();
+    return t.length > 0 ? t : undefined;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value);
+  }
+  return undefined;
+}
+
 /**
- * Safely validates and extracts incoming user messages from a Meta WhatsApp Cloud API payload.
+ * Safely validates and extracts incoming user messages from Meta WhatsApp Cloud API payloads
+ * (v21.0–v27.0), gracefully skipping non-message changes or malformed items without failing the batch.
  */
 export function extractWhatsAppMessages(payload: unknown): ExtractedWhatsAppMessage[] {
-  const parsed = WhatsAppWebhookPayloadSchema.safeParse(payload);
-  if (!parsed.success || !parsed.data.entry) {
+  const root = asRecord(payload);
+  if (!root || !Array.isArray(root.entry)) {
     return [];
   }
 
   const extracted: ExtractedWhatsAppMessage[] = [];
-  for (const entry of parsed.data.entry) {
-    for (const change of entry.changes ?? []) {
-      const phoneNumberId = change.value?.metadata?.phone_number_id;
-      const contacts = change.value?.contacts ?? [];
-      for (const msg of change.value?.messages ?? []) {
+  for (const rawEntry of root.entry) {
+    const entry = asRecord(rawEntry);
+    if (!entry || !Array.isArray(entry.changes)) continue;
+
+    for (const rawChange of entry.changes) {
+      const change = asRecord(rawChange);
+      const value = change ? asRecord(change.value) : null;
+      if (!value || !Array.isArray(value.messages)) continue;
+
+      const metadata = asRecord(value.metadata);
+      const phoneNumberId = metadata ? nonEmptyString(metadata.phone_number_id) : undefined;
+      const contacts = Array.isArray(value.contacts)
+        ? value.contacts.map(asRecord).filter((c): c is Record<string, unknown> => c !== null)
+        : [];
+
+      for (const rawMsg of value.messages) {
+        const msg = asRecord(rawMsg);
+        if (!msg) continue;
+
+        const id = nonEmptyString(msg.id);
+        const fromPhone = nonEmptyString(msg.from);
+        const fromUserId = nonEmptyString(msg.from_user_id);
+        const from = fromPhone ?? fromUserId;
+        if (!id || !from) continue;
+
+        const type = nonEmptyString(msg.type) ?? "unknown";
+        const textObj = asRecord(msg.text);
+        const textBody =
+          type === "text" && typeof textObj?.body === "string" ? textObj.body : undefined;
+
         const matchedContact =
-          contacts.find((c) => c.wa_id && c.wa_id === msg.from) ??
-          (contacts.length === 1 ? contacts[0] : undefined);
-        const customerName = matchedContact?.profile?.name?.trim() || undefined;
+          contacts.find(
+            (c) =>
+              (fromPhone && nonEmptyString(c.wa_id) === fromPhone) ||
+              (fromUserId && nonEmptyString(c.user_id) === fromUserId)
+          ) ?? (contacts.length === 1 ? contacts[0] : undefined);
+        const profile = matchedContact ? asRecord(matchedContact.profile) : null;
+        const customerName =
+          nonEmptyString(profile?.name) ?? nonEmptyString(profile?.username);
+
         extracted.push({
-          id: msg.id,
-          from: msg.from,
-          type: msg.type,
-          textBody: msg.type === "text" ? msg.text?.body : undefined,
+          id,
+          from,
+          type,
+          textBody,
           phoneNumberId,
           ...(customerName ? { customerName } : {}),
         });

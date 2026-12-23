@@ -750,4 +750,130 @@ describe("13. Webhook Takeover, Escalation Auto-Pause, Media Handling & Auth Rou
     assert.equal(res.sent, false);
     assert.equal(res.error, "whatsapp_credentials_missing");
   });
+
+  it("handles Meta v27.0 webhook payloads with nullable fields, numeric timestamp, BSUIDs, and mixed changes", async () => {
+    assert.equal(
+      normalizeWhatsAppPhone("US.13491208655302741918"),
+      "US.13491208655302741918"
+    );
+
+    const sentGraph: Array<Record<string, unknown>> = [];
+    setWebhookTestDependencies({
+      fetchImpl: async (_url, init) => {
+        sentGraph.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(JSON.stringify({ messages: [{ id: "wamid.V27_OUT" }] }), {
+          status: 200,
+        });
+      },
+      aiClient: {
+        models: {
+          async generateContent() {
+            return { text: "يا هلا بك في رَدّك! عرض الإطلاق *490 ريال/شهرياً*." };
+          },
+        },
+      },
+    });
+
+    // 1. BSUID-only sender with wa_id: null, profile.name: null, numeric timestamp, and extra status/security change
+    const bsuidPayload = {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: 1492891068919093,
+          changes: [
+            { field: "security", value: null },
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                metadata: { phone_number_id: PHONE_ID },
+                contacts: [
+                  {
+                    wa_id: null,
+                    user_id: "US.13491208655302741918",
+                    profile: { name: null, username: "clinic_owner" },
+                  },
+                ],
+                messages: [
+                  {
+                    id: "wamid.V27_1",
+                    from_user_id: "US.13491208655302741918",
+                    timestamp: 1760000000,
+                    type: "text",
+                    text: { body: "السلام عليكم" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const res1 = await webhookPOST(
+      new NextRequest("http://localhost/api/webhook/whatsapp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bsuidPayload),
+      })
+    );
+    assert.equal(res1.status, 200);
+    await flushBackgroundTasks();
+
+    const convBsuid = await getInboxConversation("US.13491208655302741918");
+    assert.equal(convBsuid?.customerName, "clinic_owner");
+    assert.equal(sentGraph.length, 1);
+    assert.equal(sentGraph[0].to, "US.13491208655302741918");
+
+    // 2. Both numeric from and from_user_id present => prefers numeric phone number
+    const dualIdPayload = {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "1492891068919093",
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                metadata: { phone_number_id: PHONE_ID },
+                contacts: [
+                  {
+                    wa_id: "201012345678",
+                    user_id: "EG.13491208655302741918",
+                    profile: { name: null },
+                  },
+                ],
+                messages: [
+                  {
+                    id: "wamid.V27_2",
+                    from: "201012345678",
+                    from_user_id: "EG.13491208655302741918",
+                    timestamp: "1760000005",
+                    type: "text",
+                    text: { body: "هلا ؟" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const res2 = await webhookPOST(
+      new NextRequest("http://localhost/api/webhook/whatsapp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(dualIdPayload),
+      })
+    );
+    assert.equal(res2.status, 200);
+    await flushBackgroundTasks();
+
+    assert.equal(sentGraph.length, 2);
+    assert.equal(sentGraph[1].to, "201012345678");
+    const convPhone = await getInboxConversation("201012345678");
+    assert.equal(convPhone?.phone, "201012345678");
+  });
 });
