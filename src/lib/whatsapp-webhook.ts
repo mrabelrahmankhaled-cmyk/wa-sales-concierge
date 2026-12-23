@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   buildWhatsAppDelayFallbackReply,
+  detachWhatsappUrlPunctuation,
   getSessionTurns,
   isRaddakSalesStore,
   runSalesAgent,
@@ -229,6 +230,8 @@ export async function sendWhatsAppTextMessage(params: {
   const fetchFn = params.fetchImpl ?? getWebhookDefaultDependencies()?.fetchImpl ?? fetch;
   const started = Date.now();
 
+  const safeText = detachWhatsappUrlPunctuation(params.text);
+
   try {
     const response = await fetchFn(endpoint, {
       method: "POST",
@@ -243,7 +246,7 @@ export async function sendWhatsAppTextMessage(params: {
         type: "text",
         text: {
           preview_url: true,
-          body: params.text,
+          body: safeText,
         },
       }),
       signal: AbortSignal.timeout(GRAPH_SEND_TIMEOUT_MS),

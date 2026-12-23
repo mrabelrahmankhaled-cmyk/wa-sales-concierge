@@ -4,12 +4,15 @@ import { NextRequest } from "next/server";
 import {
   buildSystemPrompt,
   clearSessionHistory,
+  detachWhatsappUrlPunctuation,
   getToolDeclarationsForStore,
   isRaddakSalesStore,
   resetModelCooldowns,
   runSalesAgent,
+  sanitizeCatalogUrlsInReply,
   type GenAIClientLike,
 } from "../src/lib/agent";
+import { middleware } from "../src/middleware";
 import {
   createInboxSessionToken,
   INBOX_COOKIE_NAME,
@@ -1048,5 +1051,41 @@ describe("13. Webhook Takeover, Escalation Auto-Pause, Media Handling & Auth Rou
     );
     assert.equal(getAfter.status, 404);
     assert.equal((await listInboxConversations()).length, 0);
+  });
+
+  it("detaches trailing Arabic punctuation from WhatsApp URLs and redirects glued /onboard%D8%9F paths", async () => {
+    const store = loadStore("raddak-sales");
+    assert.equal(
+      detachWhatsappUrlPunctuation("هل ودك نجهز التجربة عبر الرابط https://raddak.app/onboard؟"),
+      "هل ودك نجهز التجربة عبر الرابط https://raddak.app/onboard ؟"
+    );
+    assert.equal(
+      sanitizeCatalogUrlsInReply("تفضل الرابط *https://raddak.app/onboard*", store),
+      "تفضل الرابط https://raddak.app/onboard"
+    );
+
+    const sentGraph: Array<Record<string, unknown>> = [];
+    await sendWhatsAppTextMessage({
+      to: "966598201000",
+      text: "هل حاب نجهز التجربة المجانية عبر الرابط https://raddak.app/onboard؟",
+      fetchImpl: async (_url, init) => {
+        sentGraph.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(JSON.stringify({ messages: [{ id: "wamid.URLFIX" }] }), { status: 200 });
+      },
+    });
+    assert.equal(
+      (sentGraph[0].text as { body: string }).body,
+      "هل حاب نجهز التجربة المجانية عبر الرابط https://raddak.app/onboard ؟"
+    );
+
+    const gluedRes = middleware(new NextRequest("https://raddak.app/onboard%D8%9F"));
+    assert.equal(gluedRes.status, 307);
+    assert.equal(gluedRes.headers.get("location"), "https://raddak.app/onboard");
+
+    const cleanRes = middleware(new NextRequest("https://raddak.app/onboard"));
+    assert.equal(cleanRes.headers.get("location"), null);
+
+    const homeRes = middleware(new NextRequest("https://raddak.app/"));
+    assert.equal(homeRes.headers.get("location"), null);
   });
 });

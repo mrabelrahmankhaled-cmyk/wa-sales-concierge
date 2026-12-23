@@ -711,6 +711,7 @@ export function buildRaddakSalesSystemPrompt(store: LoadedStore): string {
 - تحدث بلهجة سعودية بيضاء راقية، ودودة، ومختصرة جداً تناسب قراءة الجوال على واتساب.
 - نسّق بأسلوب واتساب الأصلي فقط: لإبراز الكلمات المهمة أو الأسعار استخدم نجمة واحدة فقط مثل *490 ريال/شهرياً*. يُمنع منعاً باتاً استخدام **نص** بنجمتين أو العناوين # أو جداول Markdown.
 - اسأل *سؤال تأهيلي واحد فقط* قصير في كل رسالة (لا تجمع أكثر من سؤال في نفس الرد) لجمع بيانات العيادة تدريجياً: اسم العيادة، المدينة، التخصص، اسم المسؤول.
+- عند كتابة رابط https://raddak.app/onboard ضعه دائماً في سطر مستقل أو محاطاً بمسافات، ويُمنع لصق علامة الاستفهام (؟) أو الفاصلة (،) أو النجمة (*) بالرابط مباشرة.
 
 الحقائق المعتمدة فقط (يُمنع منعاً باتاً اختراع أو تخمين أي ميزة أو سعر أو تكامل غير مذكور هنا):
 - عرض الإطلاق: *490 ريال/شهرياً* بدلاً من 890 ريال/شهرياً (*لأول 5 عيادات فقط*).
@@ -900,8 +901,25 @@ function extractResponseText(response: GenerateContentResponseLike): string {
 }
 
 /**
+ * Detaches trailing Arabic/ASCII punctuation (e.g. `؟`, `،`, `!`, `*`, `)`) glued directly onto URLs
+ * so WhatsApp's link parser never turns `https://raddak.app/onboard؟` into a 404 path.
+ * Also unwraps `*https://...*` formatting around links.
+ */
+export function detachWhatsappUrlPunctuation(text: string): string {
+  if (!text.includes("http")) return text;
+
+  const unwrapped = text.replace(/\*+(https?:\/\/[^\s<>"]*?)\*+/g, "$1");
+  return unwrapped.replace(/https?:\/\/[^\s<>"]+/g, (rawMatch) => {
+    const match = /^(.*?)([؟?،؛!*»”)\]]+)$/.exec(rawMatch);
+    if (!match || !match[1]) return rawMatch;
+    return `${match[1]} ${match[2]}`;
+  });
+}
+
+/**
  * Deterministically repairs any Salla/Zid product URLs in the model's reply so long
- * percent-encoded Arabic slugs are NEVER corrupted by a single mistyped hex token.
+ * percent-encoded Arabic slugs are NEVER corrupted by a single mistyped hex token,
+ * and separates trailing WhatsApp-corrupting punctuation from URLs.
  */
 export function sanitizeCatalogUrlsInReply(reply: string, store: LoadedStore): string {
   if (!reply.includes("http")) return reply;
@@ -915,7 +933,7 @@ export function sanitizeCatalogUrlsInReply(reply: string, store: LoadedStore): s
     }
   }
 
-  return reply.replace(/https?:\/\/[^\s<>")]+/g, (rawMatch) => {
+  const repaired = reply.replace(/https?:\/\/[^\s<>")]+/g, (rawMatch) => {
     const cleanCandidate = rawMatch.replace(/[،.,؛:!؟*)]+$/, "");
     const trailing = rawMatch.slice(cleanCandidate.length);
 
@@ -926,6 +944,8 @@ export function sanitizeCatalogUrlsInReply(reply: string, store: LoadedStore): s
 
     return rawMatch;
   });
+
+  return detachWhatsappUrlPunctuation(repaired);
 }
 
 /**
