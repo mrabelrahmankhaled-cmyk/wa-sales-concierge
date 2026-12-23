@@ -21,6 +21,12 @@ export interface InboxConversation {
   phoneNumberId?: string;
 }
 
+export interface InboxReplyContext {
+  waMessageId: string;
+  text: string;
+  sender?: InboxMessageSender;
+}
+
 export interface InboxMessage {
   id: string;
   phone: string;
@@ -31,6 +37,9 @@ export interface InboxMessage {
   mediaType?: string;
   handedOff?: boolean;
   modelUsed?: string;
+  replyTo?: InboxReplyContext;
+  reaction?: string;
+  customerReaction?: string;
 }
 
 export interface InboxStoreOptions {
@@ -355,6 +364,7 @@ export async function recordInboundMessage(
     waMessageId?: string;
     mediaType?: string;
     phoneNumberId?: string;
+    replyTo?: InboxReplyContext;
     now?: Date;
   },
   options?: InboxStoreOptions
@@ -391,6 +401,7 @@ export async function recordInboundMessage(
     timestamp,
     ...(params.waMessageId ? { waMessageId: params.waMessageId } : {}),
     ...(params.mediaType ? { mediaType: params.mediaType } : {}),
+    ...(params.replyTo ? { replyTo: params.replyTo } : {}),
   };
 
   await appendMessage(normPhone, message, options);
@@ -411,6 +422,7 @@ export async function recordOutboundMessage(
     pausedReason?: PausedReason;
     resetUnread?: boolean;
     phoneNumberId?: string;
+    replyTo?: InboxReplyContext;
     now?: Date;
   },
   options?: InboxStoreOptions
@@ -453,6 +465,7 @@ export async function recordOutboundMessage(
     ...(params.waMessageId ? { waMessageId: params.waMessageId } : {}),
     ...(params.handedOff !== undefined ? { handedOff: params.handedOff } : {}),
     ...(params.modelUsed ? { modelUsed: params.modelUsed } : {}),
+    ...(params.replyTo ? { replyTo: params.replyTo } : {}),
   };
 
   await appendMessage(normPhone, message, options);
@@ -519,4 +532,58 @@ export async function deleteInboxConversation(
   }
 
   return Boolean(existing);
+}
+
+/**
+ * Sets or clears an emoji reaction on an existing message identified by its WhatsApp `waMessageId`.
+ * Pass `emoji: ""` to remove the reaction. Updates both memory and Upstash Redis (`LSET`).
+ */
+export async function setInboxMessageReaction(
+  params: {
+    phone: string;
+    waMessageId: string;
+    emoji: string;
+    by: "human" | "customer";
+  },
+  options?: InboxStoreOptions
+): Promise<InboxMessage | null> {
+  const normPhone = normalizeWhatsAppPhone(params.phone);
+  const targetWaId = params.waMessageId.trim();
+  if (!normPhone || !targetWaId) return null;
+
+  const messages = await getInboxMessages(normPhone, options);
+  let targetIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].waMessageId === targetWaId) {
+      targetIndex = i;
+      break;
+    }
+  }
+  if (targetIndex === -1) return null;
+
+  const cleanEmoji = params.emoji.trim();
+  const updated: InboxMessage = { ...messages[targetIndex] };
+  if (params.by === "human") {
+    if (cleanEmoji) updated.reaction = cleanEmoji;
+    else delete updated.reaction;
+  } else {
+    if (cleanEmoji) updated.customerReaction = cleanEmoji;
+    else delete updated.customerReaction;
+  }
+
+  messages[targetIndex] = updated;
+  memoryMessages.set(
+    normPhone,
+    messages.map((m) => ({ ...m }))
+  );
+
+  if (getRedisConfig()) {
+    const redisIndex = targetIndex - messages.length;
+    await redisCommand(
+      ["LSET", msgsKey(normPhone), redisIndex, JSON.stringify(updated)],
+      options
+    );
+  }
+
+  return { ...updated };
 }

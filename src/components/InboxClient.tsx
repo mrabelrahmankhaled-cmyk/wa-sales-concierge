@@ -18,6 +18,21 @@ interface InboxClientProps {
 }
 
 const POLL_INTERVAL_MS = 4000;
+const REACTION_CHOICES = ["❤️", "👍", "🙏", "🌹", "✅", "🎉"] as const;
+const COMPOSER_EMOJIS = ["❤️", "🌿", "🙏", "✨", "👍", "✅", "🌹", "🎉", "🤝", "😊", "📞", "💐"] as const;
+
+function senderLabel(sender?: InboxMessage["sender"]): string {
+  switch (sender) {
+    case "customer":
+      return "العميل";
+    case "human":
+      return "فريق رَدّك";
+    case "ai":
+      return "مساعد رَدّك (AI)";
+    default:
+      return "رسالة سابقة";
+  }
+}
 
 function isBsuidValue(value: string): boolean {
   return /^[A-Za-z]{2}\.[A-Za-z0-9]{4,64}$/.test(value.trim());
@@ -148,6 +163,14 @@ export default function InboxClient({
   const [toggleBusy, setToggleBusy] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<{
+    waMessageId: string;
+    text: string;
+    sender: InboxMessage["sender"];
+  } | null>(null);
+  const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
+  const [reactingMsgId, setReactingMsgId] = useState<string | null>(null);
+  const [emojiBarOpen, setEmojiBarOpen] = useState(false);
   const [replyText, setReplyText] = useState("");
   const [keepAiActive, setKeepAiActive] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
@@ -156,6 +179,7 @@ export default function InboxClient({
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const selectedPhoneRef = useRef<string | null>(null);
   selectedPhoneRef.current = selectedPhone;
 
@@ -246,6 +270,8 @@ export default function InboxClient({
 
   useEffect(() => {
     setConfirmDeleteOpen(false);
+    setReplyingTo(null);
+    setReactionPickerMsgId(null);
     if (selectedPhone && authenticated) {
       setActionError(null);
       setActionSuccess(null);
@@ -364,6 +390,73 @@ export default function InboxClient({
     }
   }
 
+  async function handleReactToMessage(msg: InboxMessage, emoji: string) {
+    const targetPhone = activeConversation?.phone || selectedPhone;
+    if (!targetPhone || !msg.waMessageId || reactingMsgId) return;
+    const nextEmoji = msg.reaction === emoji ? "" : emoji;
+    setReactingMsgId(msg.id);
+    setReactionPickerMsgId(null);
+    setActionError(null);
+    try {
+      const res = await fetch(
+        `/api/inbox/conversations/${encodeURIComponent(targetPhone)}/react`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ waMessageId: msg.waMessageId, emoji: nextEmoji }),
+        }
+      );
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setActionError(data?.error || "تعذر إرسال التفاعل عبر واتساب.");
+        return;
+      }
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id
+            ? { ...m, reaction: nextEmoji || undefined }
+            : m
+        )
+      );
+    } catch {
+      setActionError("حدث خطأ في الشبكة أثناء إرسال التفاعل.");
+    } finally {
+      setReactingMsgId(null);
+    }
+  }
+
+  function handleInsertEmoji(emoji: string) {
+    const el = replyInputRef.current;
+    if (!el) {
+      setReplyText((prev) => `${prev}${emoji}`);
+      return;
+    }
+    const start = el.selectionStart ?? replyText.length;
+    const end = el.selectionEnd ?? replyText.length;
+    const next = `${replyText.slice(0, start)}${emoji}${replyText.slice(end)}`;
+    setReplyText(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + emoji.length;
+      el.setSelectionRange(pos, pos);
+    });
+  }
+
+  function handleStartReplyTo(msg: InboxMessage) {
+    if (!msg.waMessageId) return;
+    setReplyingTo({
+      waMessageId: msg.waMessageId,
+      text: msg.text.slice(0, 240),
+      sender: msg.sender,
+    });
+    setReactionPickerMsgId(null);
+    requestAnimationFrame(() => replyInputRef.current?.focus());
+  }
+
   async function handleSendReply(e: React.FormEvent) {
     e.preventDefault();
     const targetPhone = activeConversation?.phone || selectedPhone;
@@ -379,7 +472,17 @@ export default function InboxClient({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: cleanText, keepAiActive }),
+          body: JSON.stringify({
+            text: cleanText,
+            keepAiActive,
+            ...(replyingTo
+              ? {
+                  replyToWaMessageId: replyingTo.waMessageId,
+                  replyToText: replyingTo.text,
+                  replyToSender: replyingTo.sender,
+                }
+              : {}),
+          }),
         }
       );
       if (res.status === 401) {
@@ -392,6 +495,7 @@ export default function InboxClient({
         return;
       }
       setReplyText("");
+      setReplyingTo(null);
       const updatedConv = data.conversation as InboxConversation;
       const savedMsg = data.message as InboxMessage;
       setActiveConversation(updatedConv);
@@ -879,11 +983,98 @@ export default function InboxClient({
                             )}
                           </div>
 
+                          {msg.replyTo && (
+                            <div className="mb-2 rounded-lg border-r-4 border-r-[#C9A44C] bg-black/5 px-2.5 py-1.5 text-[11px] leading-snug">
+                              <div className="font-bold text-[#063B2C]">{senderLabel(msg.replyTo.sender)}</div>
+                              <div className="text-[#4D615A] line-clamp-2 break-words">
+                                {msg.replyTo.text || "رسالة سابقة"}
+                              </div>
+                            </div>
+                          )}
+
                           <div className="whitespace-pre-wrap break-words">
                             {renderMessageText(msg.text)}
                           </div>
 
-                          <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-[#4D615A]">
+                          {(msg.reaction || msg.customerReaction) && (
+                            <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+                              {msg.reaction && (
+                                <span
+                                  title="تفاعلك على الرسالة"
+                                  className="inline-flex items-center rounded-full border border-[#C9A44C]/60 bg-white px-2 py-0.5 text-xs shadow-2xs"
+                                >
+                                  {msg.reaction}
+                                </span>
+                              )}
+                              {msg.customerReaction && (
+                                <span
+                                  title="تفاعل العميل"
+                                  className="inline-flex items-center rounded-full border border-emerald-200 bg-white px-2 py-0.5 text-xs shadow-2xs"
+                                >
+                                  {msg.customerReaction}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {reactionPickerMsgId === msg.id && msg.waMessageId && (
+                            <div className="mt-2 inline-flex items-center gap-1 flex-wrap rounded-full border border-[#E3EAE7] bg-white px-2 py-1 shadow-sm">
+                              {REACTION_CHOICES.map((emoji) => (
+                                <button
+                                  key={emoji}
+                                  type="button"
+                                  disabled={reactingMsgId === msg.id}
+                                  onClick={() => void handleReactToMessage(msg, emoji)}
+                                  className={`w-7 h-7 rounded-full flex items-center justify-center text-base transition cursor-pointer hover:bg-[#F6F8F7] ${
+                                    msg.reaction === emoji ? "bg-[#C9A44C]/25 ring-1 ring-[#C9A44C]" : ""
+                                  }`}
+                                >
+                                  {emoji}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="mt-1.5 flex items-center justify-between gap-2 flex-wrap text-[10px] text-[#4D615A]">
+                            {msg.waMessageId ? (
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <button
+                                  type="button"
+                                  disabled={reactingMsgId === msg.id}
+                                  onClick={() => void handleReactToMessage(msg, "❤️")}
+                                  aria-label="إرسال قلب"
+                                  className={`rounded-full px-1.5 py-0.5 border text-[11px] transition cursor-pointer ${
+                                    msg.reaction === "❤️"
+                                      ? "border-red-300 bg-red-50 text-red-700"
+                                      : "border-black/10 bg-white/70 hover:bg-white text-[#4D615A]"
+                                  }`}
+                                >
+                                  ❤️
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReactionPickerMsgId((prev) =>
+                                      prev === msg.id ? null : msg.id
+                                    )
+                                  }
+                                  aria-label="المزيد من التفاعلات"
+                                  className="rounded-full px-1.5 py-0.5 border border-black/10 bg-white/70 hover:bg-white text-[11px] transition cursor-pointer"
+                                >
+                                  😊
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartReplyTo(msg)}
+                                  aria-label="الرد على هذه الرسالة"
+                                  className="rounded-full px-2 py-0.5 border border-black/10 bg-white/70 hover:bg-white text-[10px] font-semibold text-[#063B2C] transition cursor-pointer"
+                                >
+                                  ↩️ رد
+                                </button>
+                              </div>
+                            ) : (
+                              <span />
+                            )}
                             <span>{formatTimeRiyadh(msg.timestamp)}</span>
                           </div>
                         </div>
@@ -899,16 +1090,63 @@ export default function InboxClient({
                 onSubmit={handleSendReply}
                 className="shrink-0 bg-white border-t border-[#E3EAE7] p-2.5 sm:p-3 space-y-2"
               >
+                {replyingTo && (
+                  <div className="flex items-start justify-between gap-2 rounded-xl border border-[#C9A44C]/50 bg-[#FFFBF0] px-3 py-2 text-xs">
+                    <div className="min-w-0 flex-1 border-r-4 border-r-[#C9A44C] pr-2">
+                      <div className="font-bold text-[#063B2C]">
+                        رد على: {senderLabel(replyingTo.sender)}
+                      </div>
+                      <div className="text-[#4D615A] truncate">{replyingTo.text}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setReplyingTo(null)}
+                      aria-label="إلغاء الاقتباس"
+                      className="shrink-0 rounded-lg px-1.5 py-0.5 text-xs text-[#4D615A] hover:bg-black/5 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
+
+                {emojiBarOpen && (
+                  <div className="flex items-center gap-1 flex-wrap rounded-xl border border-[#E3EAE7] bg-[#F6F8F7] p-1.5">
+                    {COMPOSER_EMOJIS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => handleInsertEmoji(emoji)}
+                        className="w-8 h-8 rounded-lg flex items-center justify-center text-base hover:bg-white transition cursor-pointer"
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[#4D615A] cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={keepAiActive}
-                      onChange={(e) => setKeepAiActive(e.target.checked)}
-                      className="rounded border-slate-300 accent-[#063B2C]"
-                    />
-                    <span>إبقاء الرد الذكي مفعّلاً بعد الإرسال</span>
-                  </label>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-[#4D615A] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={keepAiActive}
+                        onChange={(e) => setKeepAiActive(e.target.checked)}
+                        className="rounded border-slate-300 accent-[#063B2C]"
+                      />
+                      <span>إبقاء الرد الذكي مفعّلاً بعد الإرسال</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setEmojiBarOpen((v) => !v)}
+                      className={`rounded-full border px-2 py-0.5 text-[11px] transition cursor-pointer ${
+                        emojiBarOpen
+                          ? "border-[#C9A44C] bg-[#FFF8E6] text-[#04251C] font-semibold"
+                          : "border-[#E3EAE7] bg-[#F6F8F7] hover:bg-white text-[#4D615A]"
+                      }`}
+                    >
+                      😊 إيموجي
+                    </button>
+                  </div>
                   {readiness && (!readiness.phoneNumberId || !readiness.accessToken) && (
                     <span className="text-[10px] font-semibold text-[#7A5D12]">
                       بانتظار ربط مفاتيح ميتا للإرسال الفعلي
@@ -918,10 +1156,15 @@ export default function InboxClient({
 
                 <div className="flex items-end gap-2 min-w-0">
                   <textarea
+                    ref={replyInputRef}
                     rows={2}
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
-                    placeholder="اكتب ردك البشري لإرساله مباشرة عبر واتساب..."
+                    placeholder={
+                      replyingTo
+                        ? "اكتب ردك على الرسالة المحددة..."
+                        : "اكتب ردك البشري لإرساله مباشرة عبر واتساب..."
+                    }
                     disabled={sendingReply}
                     className="flex-1 min-w-0 resize-none rounded-xl border border-[#E3EAE7] bg-[#F6F8F7] px-3 py-2 text-base sm:text-sm text-[#04251C] placeholder:text-[#4D615A]/70 focus:border-[#063B2C] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#063B2C]/20"
                   />

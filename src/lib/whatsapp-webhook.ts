@@ -18,6 +18,7 @@ import {
   recordInboundMessage,
   recordOutboundMessage,
   resetInboxMemoryStore,
+  setInboxMessageReaction,
   WA_DEDUP_TTL_SECONDS,
 } from "./inbox-store";
 import { logSafe, safeErrorCode } from "./safeLog";
@@ -99,6 +100,9 @@ export interface ExtractedWhatsAppMessage {
   textBody?: string;
   phoneNumberId?: string;
   customerName?: string;
+  contextMessageId?: string;
+  reactionTargetId?: string;
+  reactionEmoji?: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -180,6 +184,13 @@ export function extractWhatsAppMessages(payload: unknown): ExtractedWhatsAppMess
         const customerName =
           nonEmptyString(profile?.name) ?? nonEmptyString(profile?.username);
 
+        const contextObj = asRecord(msg.context);
+        const contextMessageId = contextObj ? nonEmptyString(contextObj.id) : undefined;
+        const reactionObj = type === "reaction" ? asRecord(msg.reaction) : null;
+        const reactionTargetId = reactionObj ? nonEmptyString(reactionObj.message_id) : undefined;
+        const reactionEmoji =
+          reactionObj && typeof reactionObj.emoji === "string" ? reactionObj.emoji : undefined;
+
         extracted.push({
           id,
           from,
@@ -187,6 +198,9 @@ export function extractWhatsAppMessages(payload: unknown): ExtractedWhatsAppMess
           textBody,
           phoneNumberId,
           ...(customerName ? { customerName } : {}),
+          ...(contextMessageId ? { contextMessageId } : {}),
+          ...(reactionTargetId ? { reactionTargetId } : {}),
+          ...(reactionEmoji !== undefined ? { reactionEmoji } : {}),
         });
       }
     }
@@ -201,6 +215,7 @@ export function extractWhatsAppMessages(payload: unknown): ExtractedWhatsAppMess
 export async function sendWhatsAppTextMessage(params: {
   to: string;
   text: string;
+  replyToWaMessageId?: string;
   phoneNumberId?: string;
   accessToken?: string;
   slug?: string;
@@ -231,6 +246,7 @@ export async function sendWhatsAppTextMessage(params: {
   const started = Date.now();
 
   const safeText = detachWhatsappUrlPunctuation(params.text);
+  const replyContextId = params.replyToWaMessageId?.trim();
 
   try {
     const response = await fetchFn(endpoint, {
@@ -243,6 +259,7 @@ export async function sendWhatsAppTextMessage(params: {
         messaging_product: "whatsapp",
         recipient_type: "individual",
         ...(useBsuid ? { recipient } : { to: recipient }),
+        ...(replyContextId ? { context: { message_id: replyContextId } } : {}),
         type: "text",
         text: {
           preview_url: true,
@@ -285,6 +302,104 @@ export async function sendWhatsAppTextMessage(params: {
   } catch (error) {
     const errorCode = safeErrorCode(error);
     logSafe("error", "whatsapp_send", {
+      slug: params.slug,
+      phoneNumberId: phoneId,
+      status: "failed",
+      errorCode,
+      latencyMs: Date.now() - started,
+    });
+    return { ok: false, sent: false, error: errorCode };
+  }
+}
+
+/**
+ * Sends (or removes, when `emoji === ""`) a native WhatsApp emoji reaction on a specific message.
+ * Routes BSUIDs to Graph API v27.0 (`recipient`) and phone numbers to v21.0 (`to`).
+ */
+export async function sendWhatsAppReactionMessage(params: {
+  to: string;
+  waMessageId: string;
+  emoji: string;
+  phoneNumberId?: string;
+  accessToken?: string;
+  slug?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  ok: boolean;
+  sent: boolean;
+  status?: number;
+  waMessageId?: string;
+  error?: string;
+}> {
+  const accessToken = params.accessToken?.trim() || process.env.WHATSAPP_ACCESS_TOKEN?.trim();
+  const phoneId = params.phoneNumberId?.trim() || process.env.WHATSAPP_PHONE_NUMBER_ID?.trim();
+
+  if (!accessToken || !phoneId) {
+    logSafe("warn", "whatsapp_react", {
+      slug: params.slug,
+      reason: "token_or_phone_id_not_configured",
+    });
+    return { ok: false, sent: false, error: "whatsapp_credentials_missing" };
+  }
+
+  const recipient = normalizeWhatsAppPhone(params.to) || params.to.trim();
+  const useBsuid = isWhatsAppBsuid(recipient);
+  const graphVersion = useBsuid ? "v27.0" : "v21.0";
+  const endpoint = `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(phoneId)}/messages`;
+  const fetchFn = params.fetchImpl ?? getWebhookDefaultDependencies()?.fetchImpl ?? fetch;
+  const started = Date.now();
+
+  try {
+    const response = await fetchFn(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        ...(useBsuid ? { recipient } : { to: recipient }),
+        type: "reaction",
+        reaction: {
+          message_id: params.waMessageId.trim(),
+          emoji: params.emoji,
+        },
+      }),
+      signal: AbortSignal.timeout(GRAPH_SEND_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      let errorCode = "graph_error";
+      try {
+        const data = (await response.json()) as { error?: { code?: unknown } };
+        if (data?.error?.code !== undefined) errorCode = `graph_${String(data.error.code)}`;
+      } catch {
+        // ignore unparsable body
+      }
+      logSafe("error", "whatsapp_react", {
+        slug: params.slug,
+        phoneNumberId: phoneId,
+        status: response.status,
+        errorCode,
+        latencyMs: Date.now() - started,
+      });
+      return { ok: false, sent: false, status: response.status, error: errorCode };
+    }
+
+    let waMessageId: string | undefined;
+    try {
+      const data = (await response.json()) as { messages?: Array<{ id?: unknown }> };
+      if (typeof data?.messages?.[0]?.id === "string") {
+        waMessageId = data.messages[0].id;
+      }
+    } catch {
+      // ignore empty body
+    }
+    return { ok: true, sent: true, status: response.status, waMessageId };
+  } catch (error) {
+    const errorCode = safeErrorCode(error);
+    logSafe("error", "whatsapp_react", {
       slug: params.slug,
       phoneNumberId: phoneId,
       status: "failed",
@@ -416,8 +531,32 @@ export async function handleWhatsAppWebhookPost(
           : SYSTEM_EVENT_INBOX_LABEL
         : NON_TEXT_INBOX_LABEL;
 
-    // Fetch prior history before appending the current message so we can hydrate cold sessions.
+    // Fetch prior history before appending the current message so we can hydrate cold sessions & quote previews.
     const priorInboxMsgs = await getInboxMessages(msg.from, redisOpts);
+
+    // Inbound customer emoji reaction: attach directly to the target message bubble without auto-replying.
+    if (msg.type.trim().toLowerCase() === "reaction" && msg.reactionTargetId) {
+      const updated = await setInboxMessageReaction(
+        {
+          phone: msg.from,
+          waMessageId: msg.reactionTargetId,
+          emoji: msg.reactionEmoji ?? "",
+          by: "customer",
+        },
+        redisOpts
+      );
+      if (updated) {
+        logSafe("info", "whatsapp_turn", {
+          slug: tenant.slug,
+          status: "system_event_ignored",
+        });
+        continue;
+      }
+    }
+
+    const quotedTarget = msg.contextMessageId
+      ? priorInboxMsgs.find((m) => m.waMessageId === msg.contextMessageId)
+      : undefined;
 
     const { conversation } = await recordInboundMessage(
       {
@@ -428,6 +567,15 @@ export async function handleWhatsAppWebhookPost(
         waMessageId: msg.id,
         mediaType: isText ? undefined : msg.type,
         phoneNumberId: tenant.phoneNumberId,
+        ...(msg.contextMessageId
+          ? {
+              replyTo: {
+                waMessageId: msg.contextMessageId,
+                text: quotedTarget ? quotedTarget.text.slice(0, 240) : "رسالة سابقة",
+                sender: quotedTarget?.sender,
+              },
+            }
+          : {}),
       },
       redisOpts
     );

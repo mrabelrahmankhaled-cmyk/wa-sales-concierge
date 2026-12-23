@@ -53,6 +53,7 @@ import {
   PATCH as conversationPATCH,
 } from "../src/app/api/inbox/conversations/[phone]/route";
 import { POST as replyPOST } from "../src/app/api/inbox/conversations/[phone]/reply/route";
+import { POST as reactPOST } from "../src/app/api/inbox/conversations/[phone]/react/route";
 
 const ENV_KEYS = [
   "NODE_ENV",
@@ -237,6 +238,18 @@ function createMockRedis() {
       const z = zsets.get(key);
       const removed = z?.delete(member) ? 1 : 0;
       return new Response(JSON.stringify({ result: removed }), { status: 200 });
+    }
+    if (op === "LSET") {
+      const key = String(cmd[1]);
+      const rawIdx = Number(cmd[2]);
+      const val = String(cmd[3]);
+      const list = lists.get(key) ?? [];
+      const idx = rawIdx < 0 ? list.length + rawIdx : rawIdx;
+      if (idx >= 0 && idx < list.length) {
+        list[idx] = val;
+        lists.set(key, list);
+      }
+      return new Response(JSON.stringify({ result: "OK" }), { status: 200 });
     }
     return new Response(JSON.stringify({ result: null }), { status: 200 });
   };
@@ -1087,5 +1100,130 @@ describe("13. Webhook Takeover, Escalation Auto-Pause, Media Handling & Auth Rou
 
     const homeRes = middleware(new NextRequest("https://raddak.app/"));
     assert.equal(homeRes.headers.get("location"), null);
+  });
+
+  it("supports native WhatsApp emoji reactions (human & customer) and quote-replies on both phone and BSUID", async () => {
+    const token = createInboxSessionToken();
+    const cookieHeader = `${INBOX_COOKIE_NAME}=${token}`;
+    const sentGraph: Array<{ url: string; body: Record<string, unknown> }> = [];
+    setWebhookTestDependencies({
+      fetchImpl: async (url, init) => {
+        sentGraph.push({
+          url: String(url),
+          body: JSON.parse(String(init?.body ?? "{}")),
+        });
+        return new Response(JSON.stringify({ messages: [{ id: `wamid.OUT_${sentGraph.length}` }] }), {
+          status: 200,
+        });
+      },
+    });
+
+    await recordInboundMessage({
+      phone: "EG.2822989438149571",
+      customerName: "Abdulkhaleq",
+      storeSlug: "raddak-sales",
+      text: "شكراً لكم",
+      waMessageId: "wamid.CUST_BSUID_1",
+      phoneNumberId: PHONE_ID,
+    });
+    await recordInboundMessage({
+      phone: "966598201000",
+      customerName: "ayman",
+      storeSlug: "raddak-sales",
+      text: "بكم الاشتراك؟",
+      waMessageId: "wamid.CUST_NUM_1",
+      phoneNumberId: PHONE_ID,
+    });
+
+    // 1. Heart reaction on BSUID -> v27.0 + recipient + type: reaction
+    const reactBsuid = await reactPOST(
+      new NextRequest("http://localhost/api/inbox/conversations/EG.2822989438149571/react", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+        body: JSON.stringify({ waMessageId: "wamid.CUST_BSUID_1", emoji: "❤️" }),
+      }),
+      { params: Promise.resolve({ phone: "EG.2822989438149571" }) }
+    );
+    assert.equal(reactBsuid.status, 200);
+    assert.equal(sentGraph[0].url, `https://graph.facebook.com/v27.0/${PHONE_ID}/messages`);
+    assert.equal(sentGraph[0].body.recipient, "EG.2822989438149571");
+    assert.equal(sentGraph[0].body.type, "reaction");
+    assert.deepEqual(sentGraph[0].body.reaction, {
+      message_id: "wamid.CUST_BSUID_1",
+      emoji: "❤️",
+    });
+    assert.equal((await getInboxMessages("EG.2822989438149571"))[0].reaction, "❤️");
+
+    // 2. Toggle off heart reaction on BSUID -> emoji: ""
+    const unreactBsuid = await reactPOST(
+      new NextRequest("http://localhost/api/inbox/conversations/EG.2822989438149571/react", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+        body: JSON.stringify({ waMessageId: "wamid.CUST_BSUID_1", emoji: "" }),
+      }),
+      { params: Promise.resolve({ phone: "EG.2822989438149571" }) }
+    );
+    assert.equal(unreactBsuid.status, 200);
+    assert.equal((await getInboxMessages("EG.2822989438149571"))[0].reaction, undefined);
+
+    // 3. Quote-reply on numeric phone -> v21.0 + to + context.message_id
+    const quoteReply = await replyPOST(
+      new NextRequest("http://localhost/api/inbox/conversations/966598201000/reply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+        body: JSON.stringify({
+          text: "أهلاً بك ❤️ عرض الإطلاق 490 ريال/شهرياً",
+          replyToWaMessageId: "wamid.CUST_NUM_1",
+          replyToText: "بكم الاشتراك؟",
+          replyToSender: "customer",
+        }),
+      }),
+      { params: Promise.resolve({ phone: "966598201000" }) }
+    );
+    assert.equal(quoteReply.status, 200);
+    assert.equal(sentGraph[2].url, `https://graph.facebook.com/v21.0/${PHONE_ID}/messages`);
+    assert.equal(sentGraph[2].body.to, "966598201000");
+    assert.deepEqual(sentGraph[2].body.context, { message_id: "wamid.CUST_NUM_1" });
+    const savedReply = (await quoteReply.json()).message;
+    assert.deepEqual(savedReply.replyTo, {
+      waMessageId: "wamid.CUST_NUM_1",
+      text: "بكم الاشتراك؟",
+      sender: "customer",
+    });
+
+    // 4. Inbound customer reaction attaches to target message without sending an auto-reply
+    const inboundReact = await handleWhatsAppWebhookPost(
+      {
+        object: "whatsapp_business_account",
+        entry: [
+          {
+            id: "1492891068919093",
+            changes: [
+              {
+                field: "messages",
+                value: {
+                  messaging_product: "whatsapp",
+                  metadata: { phone_number_id: PHONE_ID },
+                  messages: [
+                    {
+                      from: "966598201000",
+                      id: "wamid.CUST_REACT_1",
+                      timestamp: "1760000100",
+                      type: "reaction",
+                      reaction: { message_id: "wamid.CUST_NUM_1", emoji: "🌹" },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      { fetchImpl: async () => { throw new Error("Must not reply to reaction"); } }
+    );
+    assert.equal(inboundReact.replies.length, 0);
+    const msgsAfterReact = await getInboxMessages("966598201000");
+    assert.equal(msgsAfterReact[0].customerReaction, "🌹");
+    assert.equal(msgsAfterReact.length, 2, "Reaction updates target bubble in place");
   });
 });

@@ -14,6 +14,9 @@ export const dynamic = "force-dynamic";
 const ReplySchema = z.object({
   text: z.string().trim().min(1, "يرجى كتابة نص الرد.").max(4096, "الرد طويل جداً."),
   keepAiActive: z.boolean().optional().default(false),
+  replyToWaMessageId: z.string().trim().min(1).max(256).optional(),
+  replyToText: z.string().trim().max(300).optional(),
+  replyToSender: z.enum(["customer", "ai", "human"]).optional(),
 });
 
 export async function POST(
@@ -52,6 +55,7 @@ export async function POST(
   const sendResult = await sendWhatsAppTextMessage({
     to: phone,
     text: parsed.data.text,
+    replyToWaMessageId: parsed.data.replyToWaMessageId,
     phoneNumberId: existing?.phoneNumberId,
     accessToken,
     slug: storeSlug,
@@ -82,6 +86,15 @@ export async function POST(
     pausedReason: pauseAi ? "human_replied" : undefined,
     resetUnread: true,
     phoneNumberId: existing?.phoneNumberId,
+    ...(parsed.data.replyToWaMessageId
+      ? {
+          replyTo: {
+            waMessageId: parsed.data.replyToWaMessageId,
+            text: parsed.data.replyToText || "",
+            sender: parsed.data.replyToSender,
+          },
+        }
+      : {}),
   });
 
   return NextResponse.json(
