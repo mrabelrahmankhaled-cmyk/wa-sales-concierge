@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { isGeminiConfigured } from "@/lib/agent";
 import { requireInboxAuth } from "@/lib/inbox-auth";
 import { getInboxStorageMode, listInboxConversations } from "@/lib/inbox-store";
+import { isTelegramConfigured } from "@/lib/telegram-notifier";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +28,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       "123456789012345",
     ]),
     accessToken: isNonPlaceholderConfigured(process.env.WHATSAPP_ACCESS_TOKEN, ["EAAB..."]),
+    telegram: isTelegramConfigured(),
   };
 
   return NextResponse.json(

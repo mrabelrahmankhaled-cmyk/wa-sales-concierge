@@ -54,6 +54,7 @@ import {
 } from "../src/app/api/inbox/conversations/[phone]/route";
 import { POST as replyPOST } from "../src/app/api/inbox/conversations/[phone]/reply/route";
 import { POST as reactPOST } from "../src/app/api/inbox/conversations/[phone]/react/route";
+import { POST as notifyTestPOST } from "../src/app/api/inbox/notifications/test/route";
 
 const ENV_KEYS = [
   "NODE_ENV",
@@ -68,6 +69,10 @@ const ENV_KEYS = [
   "UPSTASH_REDIS_REST_TOKEN",
   "KV_REST_API_URL",
   "KV_REST_API_TOKEN",
+  "TELEGRAM_BOT_TOKEN",
+  "TELEGRAM_CHAT_ID",
+  "TELEGRAM_NOTIFY_MODE",
+  "NEXT_PUBLIC_APP_URL",
 ];
 
 function createMetaTextPayload(params: {
@@ -723,6 +728,7 @@ describe("13. Webhook Takeover, Escalation Auto-Pause, Media Handling & Auth Rou
       verifyToken: true,
       phoneNumberId: true,
       accessToken: true,
+      telegram: false,
     });
     assert.equal(listData.conversations.length, 1);
     assert.equal(listData.conversations[0].unreadCount, 1);
@@ -1225,5 +1231,281 @@ describe("13. Webhook Takeover, Escalation Auto-Pause, Media Handling & Auth Rou
     const msgsAfterReact = await getInboxMessages("966598201000");
     assert.equal(msgsAfterReact[0].customerReaction, "🌹");
     assert.equal(msgsAfterReact.length, 2, "Reaction updates target bubble in place");
+  });
+});
+
+describe("15. Instant Telegram Lead Alerts & Test Notification Endpoint", () => {
+  const env = process.env as Record<string, string | undefined>;
+  let savedEnv: Record<string, string | undefined> = {};
+  const TEST_PASSWORD = "RaddakTelegramTest!2026";
+  const PHONE_ID = "555111222333";
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, env[k]]));
+    for (const k of ENV_KEYS) if (k !== "NODE_ENV") delete env[k];
+    env.WHATSAPP_PHONE_NUMBER_ID = PHONE_ID;
+    env.WHATSAPP_ACCESS_TOKEN = "meta-test-token";
+    env.WHATSAPP_VERIFY_TOKEN = "raddak_webhook_2026";
+    env.GEMINI_API_KEY = "AIza-fake-key";
+    env.INBOX_PASSWORD = TEST_PASSWORD;
+    env.TELEGRAM_BOT_TOKEN = "999888777:TEST_TOKEN_FAKE_FOR_UNIT_TESTS";
+    env.TELEGRAM_CHAT_ID = "123456789";
+    env.TELEGRAM_NOTIFY_MODE = "all";
+    env.NEXT_PUBLIC_APP_URL = "https://raddak.app";
+    resetWebhookDeduplication();
+    clearSessionHistory();
+    resetModelCooldowns();
+    setWebhookTestDependencies(undefined);
+  });
+
+  afterEach(async () => {
+    await flushBackgroundTasks();
+    setWebhookTestDependencies(undefined);
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+  });
+
+  it("sends HTML-escaped Telegram alerts for new leads, escalations, and paused turns with BSUID deep-links", async () => {
+    const tgCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      if (url.startsWith("https://api.telegram.org/")) {
+        tgCalls.push({ url, body });
+        return new Response(JSON.stringify({ ok: true, result: { message_id: tgCalls.length } }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ messages: [{ id: "wamid.OUT_TG_1" }] }), { status: 200 });
+    };
+
+    let aiStep = 0;
+    const mockAiClient: GenAIClientLike = {
+      models: {
+        async generateContent() {
+          aiStep += 1;
+          if (aiStep === 1) return { text: "أهلاً بك في *رَدّك*!" };
+          if (aiStep === 2) {
+            return {
+              functionCalls: [
+                { id: "esc_tg", name: "escalate_to_human", args: { reason: "call", customerSummary: "طلب مكالمة" } },
+              ],
+            };
+          }
+          return { text: "تم تحويلك لفريقنا مباشرة." };
+        },
+      },
+    };
+
+    // 1. New lead with HTML chars & BSUID
+    await handleWhatsAppWebhookPost(
+      {
+        object: "whatsapp_business_account",
+        entry: [
+          {
+            id: "WABA_1",
+            changes: [
+              {
+                field: "messages",
+                value: {
+                  messaging_product: "whatsapp",
+                  metadata: { phone_number_id: PHONE_ID },
+                  contacts: [{ user_id: "EG.2822989438149571", profile: { name: "<script>أحمد</script>" } }],
+                  messages: [
+                    {
+                      from_user_id: "EG.2822989438149571",
+                      id: "wamid.TG_1",
+                      timestamp: "1760000001",
+                      type: "text",
+                      text: { body: "مرحبا <b>رَدّك</b> & استفسار" },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+
+    assert.equal(tgCalls.length, 1);
+    const firstText = String(tgCalls[0].body.text);
+    assert.ok(firstText.includes("🆕"));
+    assert.ok(firstText.includes("&lt;script&gt;أحمد&lt;/script&gt;"));
+    assert.ok(firstText.includes("مرحبا &lt;b&gt;رَدّك&lt;/b&gt; &amp; استفسار"));
+    assert.ok(firstText.includes("EG.2822989438149571"));
+    assert.equal(
+      ((tgCalls[0].body.reply_markup as { inline_keyboard: Array<Array<{ url: string }>> }).inline_keyboard[0][0].url),
+      "https://raddak.app/inbox?phone=EG.2822989438149571"
+    );
+
+    // 2. Escalation -> 🚨 alert
+    await handleWhatsAppWebhookPost(
+      {
+        object: "whatsapp_business_account",
+        entry: [
+          {
+            id: "WABA_1",
+            changes: [
+              {
+                field: "messages",
+                value: {
+                  messaging_product: "whatsapp",
+                  metadata: { phone_number_id: PHONE_ID },
+                  messages: [
+                    {
+                      from_user_id: "EG.2822989438149571",
+                      id: "wamid.TG_2",
+                      timestamp: "1760000002",
+                      type: "text",
+                      text: { body: "أبغى مكالمة" },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+    assert.equal(tgCalls.length, 2);
+    assert.ok(String(tgCalls[1].body.text).includes("🚨"));
+
+    // 3. Message while aiPaused=true -> 👤 waiting-for-human alert
+    await handleWhatsAppWebhookPost(
+      {
+        object: "whatsapp_business_account",
+        entry: [
+          {
+            id: "WABA_1",
+            changes: [
+              {
+                field: "messages",
+                value: {
+                  messaging_product: "whatsapp",
+                  metadata: { phone_number_id: PHONE_ID },
+                  messages: [
+                    {
+                      from_user_id: "EG.2822989438149571",
+                      id: "wamid.TG_3",
+                      timestamp: "1760000003",
+                      type: "text",
+                      text: { body: "ممكن تردوا؟" },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+    assert.equal(tgCalls.length, 3);
+    assert.ok(String(tgCalls[2].body.text).includes("👤"));
+    assert.ok(String(tgCalls[2].body.text).includes("البوت متوقف"));
+  });
+
+  it("ignores silent Meta events and honors TELEGRAM_NOTIFY_MODE=important", async () => {
+    const tgCalls: Array<Record<string, unknown>> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      if (String(input).startsWith("https://api.telegram.org/")) {
+        tgCalls.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ messages: [{ id: "wamid.OUT_MODE" }] }), { status: 200 });
+    };
+    const mockAi: GenAIClientLike = {
+      models: { async generateContent() { return { text: "أهلاً بك!" }; } },
+    };
+
+    env.TELEGRAM_NOTIFY_MODE = "important";
+
+    // Silent unsupported event -> 0 alerts
+    await handleWhatsAppWebhookPost(
+      {
+        object: "whatsapp_business_account",
+        entry: [
+          {
+            id: "WABA_1",
+            changes: [
+              {
+                field: "messages",
+                value: {
+                  messaging_product: "whatsapp",
+                  metadata: { phone_number_id: PHONE_ID },
+                  messages: [
+                    { from: "966550009999", id: "wamid.UNSUP", timestamp: "1760000000", type: "unsupported" },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      { aiClient: mockAi, fetchImpl: mockFetch }
+    );
+    assert.equal(tgCalls.length, 0);
+
+    // First message (new lead) -> 1 alert
+    await handleWhatsAppWebhookPost(
+      createMetaTextPayload({ phoneNumberId: PHONE_ID, from: "966550008888", id: "wamid.IMP_1", body: "السلام عليكم" }),
+      { aiClient: mockAi, fetchImpl: mockFetch }
+    );
+    assert.equal(tgCalls.length, 1);
+
+    // Routine follow-up within 30m -> skipped in "important" mode
+    await handleWhatsAppWebhookPost(
+      createMetaTextPayload({ phoneNumberId: PHONE_ID, from: "966550008888", id: "wamid.IMP_2", body: "كم السعر؟" }),
+      { aiClient: mockAi, fetchImpl: mockFetch }
+    );
+    assert.equal(tgCalls.length, 1);
+
+    // Media message -> notifies even in "important" mode
+    await handleWhatsAppWebhookPost(
+      createMetaMediaPayload({ phoneNumberId: PHONE_ID, from: "966550008888", id: "wamid.IMP_3", type: "audio" }),
+      { aiClient: mockAi, fetchImpl: mockFetch }
+    );
+    assert.equal(tgCalls.length, 2);
+  });
+
+  it("protects POST /api/inbox/notifications/test and reports telegram readiness", async () => {
+    const unauth = await notifyTestPOST(
+      new NextRequest("http://localhost/api/inbox/notifications/test", { method: "POST" })
+    );
+    assert.equal(unauth.status, 401);
+
+    const tgCalls: Array<Record<string, unknown>> = [];
+    setWebhookTestDependencies({
+      fetchImpl: async (input, init) => {
+        if (String(input).startsWith("https://api.telegram.org/")) {
+          tgCalls.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    });
+
+    const cookie = `${INBOX_COOKIE_NAME}=${createInboxSessionToken()}`;
+
+    const listRes = await listConversationsGET(
+      new NextRequest("http://localhost/api/inbox/conversations", { headers: { Cookie: cookie } })
+    );
+    assert.equal(listRes.status, 200);
+    assert.equal((await listRes.json()).readiness.telegram, true);
+
+    const testRes = await notifyTestPOST(
+      new NextRequest("http://localhost/api/inbox/notifications/test", {
+        method: "POST",
+        headers: { Cookie: cookie },
+      })
+    );
+    assert.equal(testRes.status, 200);
+    assert.equal(tgCalls.length, 1);
+    assert.ok(String(tgCalls[0].text).includes("تم تفعيل إشعارات رَدّك الفورية"));
   });
 });

@@ -10,6 +10,42 @@ interface ReadinessState {
   verifyToken: boolean;
   phoneNumberId: boolean;
   accessToken: boolean;
+  telegram: boolean;
+}
+
+const SOUND_PREF_KEY = "raddak_inbox_sound";
+
+function playIncomingChime(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const note = (freq: number, startOffset: number, duration: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + startOffset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + duration + 0.02);
+    };
+
+    note(660, 0, 0.14);
+    note(880, 0.13, 0.2);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => undefined);
+    }, 500);
+  } catch {
+    // Autoplay or AudioContext blocked — fail silently.
+  }
 }
 
 interface InboxClientProps {
@@ -152,7 +188,15 @@ export default function InboxClient({
   const [defaultStoreSlug, setDefaultStoreSlug] = useState("raddak-sales");
   const [readiness, setReadiness] = useState<ReadinessState | null>(null);
   const [setupBannerOpen, setSetupBannerOpen] = useState(true);
+  const [testingTelegram, setTestingTelegram] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
   const bannerInitializedRef = useRef(false);
+  const pendingDeepLinkPhoneRef = useRef<string | null>(null);
+  const initialPollDoneRef = useRef(false);
+  const prevUnreadTotalRef = useRef(0);
+  const prevLatestConvMsRef = useRef(0);
+  const soundEnabledRef = useRef(true);
+  soundEnabledRef.current = soundEnabled;
 
   const [conversations, setConversations] = useState<InboxConversation[]>([]);
   const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
@@ -203,12 +247,52 @@ export default function InboxClient({
         if (!bannerInitializedRef.current) {
           bannerInitializedRef.current = true;
           const r = data.readiness as ReadinessState;
-          const allReady = r.gemini && r.redis && r.verifyToken && r.phoneNumberId && r.accessToken;
+          const allReady =
+            r.gemini && r.redis && r.verifyToken && r.phoneNumberId && r.accessToken && r.telegram;
           setSetupBannerOpen(!allReady);
         }
       }
-      setConversations(Array.isArray(data.conversations) ? data.conversations : []);
+      const nextConvs: InboxConversation[] = Array.isArray(data.conversations)
+        ? (data.conversations as InboxConversation[])
+        : [];
+      const nextUnreadTotal = nextConvs.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+      const nextLatestMs = nextConvs.reduce((max, c) => {
+        const ms = Date.parse(c.lastMessageAt);
+        return Number.isNaN(ms) ? max : Math.max(max, ms);
+      }, 0);
+
+      if (initialPollDoneRef.current) {
+        const hasNewInbound =
+          nextUnreadTotal > prevUnreadTotalRef.current ||
+          (nextLatestMs > prevLatestConvMsRef.current && nextUnreadTotal > 0);
+        if (hasNewInbound && soundEnabledRef.current) {
+          playIncomingChime();
+        }
+      } else {
+        initialPollDoneRef.current = true;
+      }
+      prevUnreadTotalRef.current = nextUnreadTotal;
+      prevLatestConvMsRef.current = nextLatestMs;
+
+      setConversations(nextConvs);
       setLastSyncedAt(new Date().toISOString());
+
+      if (pendingDeepLinkPhoneRef.current) {
+        const rawTarget = pendingDeepLinkPhoneRef.current.trim();
+        pendingDeepLinkPhoneRef.current = null;
+        if (rawTarget) {
+          const targetLower = rawTarget.toLowerCase();
+          const targetDigits = rawTarget.replace(/\D/g, "");
+          const matched = nextConvs.find((c) => {
+            if (c.phone === rawTarget || c.phone.toLowerCase() === targetLower) return true;
+            if (!isBsuidValue(c.phone) && targetDigits.length >= 7) {
+              return c.phone.replace(/\D/g, "") === targetDigits;
+            }
+            return false;
+          });
+          setSelectedPhone(matched ? matched.phone : rawTarget);
+        }
+      }
     } catch {
       if (!opts?.silent) setActionError("حدث خطأ في الاتصال أثناء تحديث المحادثات.");
     } finally {
@@ -241,6 +325,22 @@ export default function InboxClient({
       if (!opts?.silent) setActionError("حدث خطأ في الاتصال أثناء تحميل الرسائل.");
     } finally {
       if (!opts?.silent) setThreadLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(SOUND_PREF_KEY);
+      if (saved === "0") setSoundEnabled(false);
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const phoneParam = params.get("phone")?.trim();
+      if (phoneParam) pendingDeepLinkPhoneRef.current = phoneParam;
+    } catch {
+      // ignore URL errors
     }
   }, []);
 
@@ -282,6 +382,48 @@ export default function InboxClient({
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, selectedPhone]);
+
+  useEffect(() => {
+    const unread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+    document.title = unread > 0 ? `(${unread}) صندوق محادثات رَدّك` : "صندوق محادثات رَدّك";
+  }, [conversations]);
+
+  function handleToggleSound() {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SOUND_PREF_KEY, next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      if (next) playIncomingChime();
+      return next;
+    });
+  }
+
+  async function handleTestTelegram() {
+    if (testingTelegram) return;
+    setTestingTelegram(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const res = await fetch("/api/inbox/notifications/test", { method: "POST" });
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setActionError(data?.error || "تعذر إرسال الإشعار التجريبي إلى تيليجرام.");
+        return;
+      }
+      setActionSuccess("تم إرسال إشعار تجريبي إلى تيليجرام بنجاح ✅");
+    } catch {
+      setActionError("حدث خطأ في الاتصال أثناء تجربة إشعار تيليجرام.");
+    } finally {
+      setTestingTelegram(false);
+    }
+  }
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -607,6 +749,12 @@ export default function InboxClient({
           ready: readiness.accessToken,
           pendingNote: "بانتظار ربط ميتا",
         },
+        {
+          key: "telegram",
+          label: "إشعارات تيليجرام الفورية (Telegram Bot)",
+          ready: readiness.telegram,
+          pendingNote: "غير مربوط بعد",
+        },
       ]
     : [];
 
@@ -661,10 +809,22 @@ export default function InboxClient({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={handleToggleSound}
+              title={soundEnabled ? "إيقاف صوت التنبيه" : "تفعيل صوت التنبيه"}
+              className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
+                soundEnabled
+                  ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-100 hover:bg-emerald-500/25"
+                  : "border-white/15 bg-white/10 text-white/65 hover:bg-white/20"
+              }`}
+            >
+              {soundEnabled ? "🔔 الصوت" : "🔕 صامت"}
+            </button>
+            <button
+              type="button"
               onClick={() => setSetupBannerOpen((v) => !v)}
               className="rounded-lg border border-[#C9A44C]/50 bg-[#063B2C] hover:bg-[#084d3a] px-2.5 py-1.5 text-[11px] font-medium text-[#E5CC8C] transition cursor-pointer whitespace-nowrap"
             >
-              حالة الربط ({readyCount}/{readinessItems.length || 5})
+              حالة الربط ({readyCount}/{readinessItems.length || 6})
             </button>
             <button
               type="button"
@@ -691,19 +851,39 @@ export default function InboxClient({
       {/* Collapsible Setup Status Banner */}
       {setupBannerOpen && readiness && (
         <section className="shrink-0 border-b border-[#C9A44C]/35 bg-[#063B2C] text-white px-3 sm:px-5 py-3">
-          <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap mb-2">
             <p className="text-xs font-semibold text-[#E5CC8C]">
               حالة جاهزية الربط والتشغيل (بدون عرض أي مفاتيح سرية)
             </p>
-            <button
-              type="button"
-              onClick={() => setSetupBannerOpen(false)}
-              className="text-[11px] text-white/70 hover:text-white cursor-pointer"
-            >
-              إخفاء ✕
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleTestTelegram}
+                disabled={testingTelegram || !readiness.telegram}
+                className="rounded-lg border border-[#C9A44C]/60 bg-[#C9A44C]/20 hover:bg-[#C9A44C]/30 disabled:opacity-50 disabled:cursor-not-allowed px-2.5 py-1 text-[11px] font-semibold text-[#E5CC8C] transition cursor-pointer whitespace-nowrap"
+              >
+                {testingTelegram ? "جاري الإرسال..." : "🔔 تجربة إشعار تيليجرام"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSetupBannerOpen(false)}
+                className="text-[11px] text-white/70 hover:text-white cursor-pointer"
+              >
+                إخفاء ✕
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+          {actionError && !selectedPhone && (
+            <div className="mb-2 rounded-lg border border-red-400/50 bg-red-950/60 px-2.5 py-1.5 text-[11px] text-red-100">
+              {actionError}
+            </div>
+          )}
+          {actionSuccess && !selectedPhone && (
+            <div className="mb-2 rounded-lg border border-emerald-400/50 bg-emerald-950/60 px-2.5 py-1.5 text-[11px] text-emerald-100">
+              {actionSuccess}
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             {readinessItems.map((item) => (
               <div
                 key={item.key}

@@ -23,6 +23,7 @@ import {
 } from "./inbox-store";
 import { logSafe, safeErrorCode } from "./safeLog";
 import { isClinicStore, isDemoStore, loadStore } from "./store";
+import { notifyTelegramInboundAlert } from "./telegram-notifier";
 import type { LoadedStore } from "./types";
 import { resolveWhatsAppTenant } from "./whatsappTenants";
 
@@ -533,6 +534,9 @@ export async function handleWhatsAppWebhookPost(
 
     // Fetch prior history before appending the current message so we can hydrate cold sessions & quote previews.
     const priorInboxMsgs = await getInboxMessages(msg.from, redisOpts);
+    const isNewLead = priorInboxMsgs.length === 0;
+    const lastPriorTimestamp =
+      priorInboxMsgs.length > 0 ? priorInboxMsgs[priorInboxMsgs.length - 1]?.timestamp : undefined;
 
     // Inbound customer emoji reaction: attach directly to the target message bubble without auto-replying.
     if (msg.type.trim().toLowerCase() === "reaction" && msg.reactionTargetId) {
@@ -595,6 +599,18 @@ export async function handleWhatsAppWebhookPost(
         slug: tenant.slug,
         status: "ai_paused",
       });
+      await notifyTelegramInboundAlert({
+        storeSlug: tenant.slug,
+        phone: conversation.phone,
+        customerName: conversation.customerName,
+        inboundText,
+        aiPaused: true,
+        handedOff: false,
+        isNewLead,
+        isMedia: !isText,
+        lastPriorTimestamp,
+        fetchImpl: deps?.fetchImpl,
+      });
       continue;
     }
 
@@ -624,6 +640,19 @@ export async function handleWhatsAppWebhookPost(
         redisOpts
       );
       replies.push({ to: msg.from, reply, handedOff: false });
+      await notifyTelegramInboundAlert({
+        storeSlug: tenant.slug,
+        phone: conversation.phone,
+        customerName: conversation.customerName,
+        inboundText,
+        aiReply: reply,
+        aiPaused: false,
+        handedOff: false,
+        isNewLead,
+        isMedia: true,
+        lastPriorTimestamp,
+        fetchImpl: deps?.fetchImpl,
+      });
       continue;
     }
 
@@ -710,6 +739,21 @@ export async function handleWhatsAppWebhookPost(
         fetchImpl: deps?.fetchImpl,
       });
     }
+
+    await notifyTelegramInboundAlert({
+      storeSlug: tenant.slug,
+      phone: conversation.phone,
+      customerName: conversation.customerName,
+      inboundText,
+      aiReply: reply,
+      aiPaused: handedOff,
+      handedOff,
+      hasBooking: Boolean(agentResult?.booking),
+      isNewLead,
+      isMedia: false,
+      lastPriorTimestamp,
+      fetchImpl: deps?.fetchImpl,
+    });
   }
 
   return { processed, duplicatesIgnored, skipped, replies };
