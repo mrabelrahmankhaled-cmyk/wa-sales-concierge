@@ -953,22 +953,24 @@ export default function InboxClient({
     <div className="flex flex-col h-[100dvh] w-full max-w-full overflow-x-hidden bg-[#F6F8F7]">
       {/* Top Emerald Header */}
       <header className="shrink-0 bg-[#04251C] text-white border-b border-[#C9A44C]/40 px-3 sm:px-5 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5">
-        <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <BrandMark size={32} />
-            <div className="min-w-0">
+            <div className="shrink-0">
+              <BrandMark size={32} />
+            </div>
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-sm sm:text-base font-bold truncate">صندوق محادثات رَدّك</h1>
                 {totalUnread > 0 && (
-                  <span className="shrink-0 rounded-full bg-[#C9A44C] text-[#04251C] px-2 py-0.5 text-[10px] font-bold">
+                  <span className="shrink-0 rounded-full bg-[#C9A44C] text-[#04251C] px-2 py-0.5 text-[10px] font-bold whitespace-nowrap">
                     {totalUnread} غير مقروءة
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2 text-[10px] sm:text-[11px] text-white/75 flex-wrap">
+              <div className="flex items-center gap-2 text-[10px] sm:text-[11px] text-white/75 flex-wrap mt-0.5">
                 <span
                   data-testid="storage-mode"
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium whitespace-nowrap ${
                     storageMode === "redis"
                       ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
                       : "bg-amber-500/20 text-[#E5CC8C] border border-[#C9A44C]/50"
@@ -994,7 +996,7 @@ export default function InboxClient({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+          <div className="flex items-center gap-1.5 flex-wrap md:shrink-0 md:justify-end">
             {!isStandalone && (
               <button
                 type="button"
