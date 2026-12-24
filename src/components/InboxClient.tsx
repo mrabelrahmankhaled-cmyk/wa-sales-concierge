@@ -13,6 +13,11 @@ interface ReadinessState {
   telegram: boolean;
 }
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+}
+
 const SOUND_PREF_KEY = "raddak_inbox_sound";
 
 function playIncomingChime(): void {
@@ -190,8 +195,14 @@ export default function InboxClient({
   const [setupBannerOpen, setSetupBannerOpen] = useState(true);
   const [testingTelegram, setTestingTelegram] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState(false);
+  const [isIosDevice, setIsIosDevice] = useState(false);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
+  const [osNotifyPerm, setOsNotifyPerm] = useState<NotificationPermission | "unsupported">("unsupported");
   const bannerInitializedRef = useRef(false);
   const pendingDeepLinkPhoneRef = useRef<string | null>(null);
+  const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
   const initialPollDoneRef = useRef(false);
   const prevUnreadTotalRef = useRef(0);
   const prevLatestConvMsRef = useRef(0);
@@ -265,8 +276,42 @@ export default function InboxClient({
         const hasNewInbound =
           nextUnreadTotal > prevUnreadTotalRef.current ||
           (nextLatestMs > prevLatestConvMsRef.current && nextUnreadTotal > 0);
-        if (hasNewInbound && soundEnabledRef.current) {
-          playIncomingChime();
+        if (hasNewInbound) {
+          if (soundEnabledRef.current) {
+            playIncomingChime();
+          }
+          if (
+            document.visibilityState !== "visible" &&
+            typeof window !== "undefined" &&
+            "Notification" in window &&
+            Notification.permission === "granted"
+          ) {
+            const newest = nextConvs[0];
+            if (newest) {
+              const title = "رسالة جديدة — صندوق رَدّك";
+              const body = `${newest.customerName || formatPhoneDisplay(newest.phone)}: ${newest.lastMessageText}`;
+              const data = {
+                phone: newest.phone,
+                url: `/inbox?phone=${encodeURIComponent(newest.phone)}`,
+              };
+              const notifOptions: NotificationOptions = {
+                body,
+                icon: "/icons/inbox-192.png",
+                badge: "/icons/inbox-192.png",
+                tag: `raddak-msg-${newest.phone}`,
+                data,
+              };
+              if (swRegRef.current && typeof swRegRef.current.showNotification === "function") {
+                void swRegRef.current.showNotification(title, notifOptions).catch(() => undefined);
+              } else {
+                try {
+                  new Notification(title, notifOptions);
+                } catch {
+                  // ignore browser notification failures
+                }
+              }
+            }
+          }
         }
       } else {
         initialPollDoneRef.current = true;
@@ -342,6 +387,55 @@ export default function InboxClient({
     } catch {
       // ignore URL errors
     }
+
+    // Detect standalone PWA install state and iOS Safari
+    const standalone =
+      window.matchMedia?.("(display-mode: standalone)").matches ||
+      Boolean((window.navigator as { standalone?: boolean }).standalone);
+    setIsStandalone(standalone);
+    setIsIosDevice(/iPhone|iPad|iPod/i.test(window.navigator.userAgent));
+
+    if ("Notification" in window) {
+      setOsNotifyPerm(Notification.permission);
+    }
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setDeferredInstallPrompt(null);
+      setIsStandalone(true);
+      setInstallGuideOpen(false);
+      setActionSuccess("تم تثبيت تطبيق صندوق رَدّك على جهازك بنجاح 🎉");
+    };
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onAppInstalled);
+
+    // Register /inbox-scoped service worker and listen for notification deep-links
+    const onSwMessage = (event: MessageEvent) => {
+      const msgData = event.data as { type?: string; phone?: string | null } | null;
+      if (msgData?.type === "RADDAK_OPEN_PHONE" && msgData.phone) {
+        setSelectedPhone(msgData.phone);
+      }
+    };
+    if ("serviceWorker" in window.navigator) {
+      window.navigator.serviceWorker
+        .register("/inbox-sw.js", { scope: "/inbox" })
+        .then((reg) => {
+          swRegRef.current = reg;
+        })
+        .catch(() => undefined);
+      window.navigator.serviceWorker.addEventListener("message", onSwMessage);
+    }
+
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onAppInstalled);
+      if ("serviceWorker" in window.navigator) {
+        window.navigator.serviceWorker.removeEventListener("message", onSwMessage);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -386,7 +480,45 @@ export default function InboxClient({
   useEffect(() => {
     const unread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
     document.title = unread > 0 ? `(${unread}) صندوق محادثات رَدّك` : "صندوق محادثات رَدّك";
+    const nav = window.navigator as Navigator & {
+      setAppBadge?: (count?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    if (unread > 0 && typeof nav.setAppBadge === "function") {
+      void nav.setAppBadge(unread).catch(() => undefined);
+    } else if (unread === 0 && typeof nav.clearAppBadge === "function") {
+      void nav.clearAppBadge().catch(() => undefined);
+    }
   }, [conversations]);
+
+  async function handleInstallClick() {
+    if (deferredInstallPrompt) {
+      try {
+        await deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice.outcome === "accepted") {
+          setDeferredInstallPrompt(null);
+        }
+      } catch {
+        setInstallGuideOpen(true);
+      }
+      return;
+    }
+    setInstallGuideOpen(true);
+  }
+
+  async function handleEnableOsNotifications() {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    try {
+      const perm = await Notification.requestPermission();
+      setOsNotifyPerm(perm);
+      if (perm === "granted") {
+        setActionSuccess("تم تفعيل إشعارات الجهاز بنجاح ✅");
+      }
+    } catch {
+      setActionError("تعذر طلب صلاحية إشعارات الجهاز.");
+    }
+  }
 
   function handleToggleSound() {
     setSoundEnabled((prev) => {
@@ -711,10 +843,66 @@ export default function InboxClient({
             </button>
           </form>
 
-          <p className="mt-6 text-center text-[11px] text-white/50">
+          {!isStandalone && (
+            <button
+              type="button"
+              onClick={handleInstallClick}
+              className="mt-4 w-full rounded-xl border border-[#C9A44C]/50 bg-[#04251C]/70 hover:bg-[#04251C] px-3 py-2.5 text-xs font-semibold text-[#E5CC8C] transition cursor-pointer"
+            >
+              📲 تثبيت صندوق رَدّك كتطبيق على الموبايل أو الكمبيوتر
+            </button>
+          )}
+
+          <p className="mt-5 text-center text-[11px] text-white/50">
             رَدّك — <span dir="ltr">raddak.app</span>
           </p>
         </div>
+
+        {installGuideOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="تثبيت تطبيق صندوق رَدّك"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+            onClick={() => setInstallGuideOpen(false)}
+          >
+            <div
+              className="w-full max-w-sm rounded-2xl border border-[#C9A44C]/50 bg-[#063B2C] p-5 text-white shadow-2xl space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-[#E5CC8C]">📲 تثبيت تطبيق صندوق رَدّك</h2>
+                <button
+                  type="button"
+                  onClick={() => setInstallGuideOpen(false)}
+                  aria-label="إغلاق"
+                  className="text-sm text-white/70 hover:text-white cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+              {isIosDevice ? (
+                <ol className="space-y-2 text-xs text-white/90 leading-relaxed list-decimal list-inside">
+                  <li>افتح هذه الصفحة في متصفح <strong>Safari</strong> على الآيفون أو الآيباد.</li>
+                  <li>اضغط زر المشاركة <strong>Share (⬆️)</strong> أسفل الشاشة.</li>
+                  <li>اختر <strong>&quot;إضافة إلى الشاشة الرئيسية&quot;</strong> ثم <strong>إضافة</strong>.</li>
+                </ol>
+              ) : (
+                <ol className="space-y-2 text-xs text-white/90 leading-relaxed list-decimal list-inside">
+                  <li>في متصفح <strong>Chrome</strong> أو <strong>Edge</strong> اضغط أيقونة <strong>تثبيت التطبيق (⊕)</strong> في شريط العنوان.</li>
+                  <li>أو افتح قائمة المتصفح (<strong>⋮</strong>) واختر <strong>&quot;تثبيت التطبيق&quot; / &quot;Install app&quot;</strong>.</li>
+                </ol>
+              )}
+              <button
+                type="button"
+                onClick={() => setInstallGuideOpen(false)}
+                className="w-full rounded-xl bg-[#C9A44C] hover:bg-[#d6b35e] py-2.5 text-xs font-bold text-[#04251C] cursor-pointer"
+              >
+                تمام، فهمت
+              </button>
+            </div>
+          </div>
+        )}
       </main>
     );
   }
@@ -764,7 +952,7 @@ export default function InboxClient({
   return (
     <div className="flex flex-col h-[100dvh] w-full max-w-full overflow-x-hidden bg-[#F6F8F7]">
       {/* Top Emerald Header */}
-      <header className="shrink-0 bg-[#04251C] text-white border-b border-[#C9A44C]/40 px-3 sm:px-5 py-2.5">
+      <header className="shrink-0 bg-[#04251C] text-white border-b border-[#C9A44C]/40 px-3 sm:px-5 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5">
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <BrandMark size={32} />
@@ -806,7 +994,17 @@ export default function InboxClient({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+            {!isStandalone && (
+              <button
+                type="button"
+                onClick={handleInstallClick}
+                title="تثبيت صندوق رَدّك كتطبيق"
+                className="rounded-lg border border-[#C9A44C]/60 bg-[#C9A44C]/15 hover:bg-[#C9A44C]/25 px-2 py-1.5 text-[11px] font-semibold text-[#E5CC8C] transition cursor-pointer whitespace-nowrap"
+              >
+                📲 تثبيت التطبيق
+              </button>
+            )}
             <button
               type="button"
               onClick={handleToggleSound}
@@ -855,7 +1053,16 @@ export default function InboxClient({
             <p className="text-xs font-semibold text-[#E5CC8C]">
               حالة جاهزية الربط والتشغيل (بدون عرض أي مفاتيح سرية)
             </p>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {osNotifyPerm === "default" && (
+                <button
+                  type="button"
+                  onClick={handleEnableOsNotifications}
+                  className="rounded-lg border border-emerald-400/50 bg-emerald-500/15 hover:bg-emerald-500/25 px-2.5 py-1 text-[11px] font-semibold text-emerald-100 transition cursor-pointer whitespace-nowrap"
+                >
+                  🔔 تفعيل إشعارات الجهاز
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleTestTelegram}
@@ -1268,7 +1475,7 @@ export default function InboxClient({
               {/* Human Reply Composer */}
               <form
                 onSubmit={handleSendReply}
-                className="shrink-0 bg-white border-t border-[#E3EAE7] p-2.5 sm:p-3 space-y-2"
+                className="shrink-0 bg-white border-t border-[#E3EAE7] p-2.5 sm:p-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] space-y-2"
               >
                 {replyingTo && (
                   <div className="flex items-start justify-between gap-2 rounded-xl border border-[#C9A44C]/50 bg-[#FFFBF0] px-3 py-2 text-xs">
@@ -1361,6 +1568,55 @@ export default function InboxClient({
           )}
         </section>
       </div>
+
+      {installGuideOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="تثبيت تطبيق صندوق رَدّك"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setInstallGuideOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[#C9A44C]/50 bg-[#063B2C] p-5 text-white shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-[#E5CC8C]">📲 تثبيت تطبيق صندوق رَدّك</h2>
+              <button
+                type="button"
+                onClick={() => setInstallGuideOpen(false)}
+                aria-label="إغلاق"
+                className="text-sm text-white/70 hover:text-white cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-xs text-white/80 leading-relaxed">
+              ثبّت الصندوق على شاشتك الرئيسية ليفتح كالتطبيق الكامل وبضغطة زر من إشعارات تيليجرام:
+            </p>
+            {isIosDevice ? (
+              <ol className="space-y-2 text-xs text-white/90 leading-relaxed list-decimal list-inside">
+                <li>افتح هذه الصفحة في متصفح <strong>Safari</strong> على الآيفون أو الآيباد.</li>
+                <li>اضغط زر المشاركة <strong>Share (⬆️)</strong> أسفل الشاشة.</li>
+                <li>اختر <strong>&quot;إضافة إلى الشاشة الرئيسية&quot; (Add to Home Screen)</strong> ثم <strong>إضافة</strong>.</li>
+              </ol>
+            ) : (
+              <ol className="space-y-2 text-xs text-white/90 leading-relaxed list-decimal list-inside">
+                <li>في متصفح <strong>Chrome</strong> أو <strong>Edge</strong> اضغط أيقونة <strong>تثبيت التطبيق (⊕)</strong> في شريط العنوان أعلى المتصفح.</li>
+                <li>أو افتح قائمة المتصفح (<strong>⋮</strong>) واختر <strong>&quot;تثبيت التطبيق&quot; / &quot;Install app&quot;</strong>.</li>
+              </ol>
+            )}
+            <button
+              type="button"
+              onClick={() => setInstallGuideOpen(false)}
+              className="w-full rounded-xl bg-[#C9A44C] hover:bg-[#d6b35e] py-2.5 text-xs font-bold text-[#04251C] cursor-pointer"
+            >
+              تمام، فهمت
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

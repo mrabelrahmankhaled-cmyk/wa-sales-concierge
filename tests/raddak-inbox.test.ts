@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { NextRequest } from "next/server";
 import {
@@ -1507,5 +1509,41 @@ describe("15. Instant Telegram Lead Alerts & Test Notification Endpoint", () => 
     assert.equal(testRes.status, 200);
     assert.equal(tgCalls.length, 1);
     assert.ok(String(tgCalls[0].text).includes("تم تفعيل إشعارات رَدّك الفورية"));
+  });
+});
+
+describe("16. /inbox PWA Manifest, Icons & Service Worker", () => {
+  it("exposes a valid RTL standalone webmanifest with existing icons and safe SW guards", () => {
+    const publicDir = path.join(process.cwd(), "public");
+    const manifestPath = path.join(publicDir, "inbox.webmanifest");
+    const swPath = path.join(publicDir, "inbox-sw.js");
+
+    assert.ok(fs.existsSync(manifestPath), "public/inbox.webmanifest must exist");
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+      start_url: string;
+      scope: string;
+      display: string;
+      dir: string;
+      theme_color: string;
+      icons: Array<{ src: string; sizes: string; type: string; purpose?: string }>;
+    };
+
+    assert.equal(manifest.start_url, "/inbox");
+    assert.equal(manifest.scope, "/inbox");
+    assert.equal(manifest.display, "standalone");
+    assert.equal(manifest.dir, "rtl");
+    assert.equal(manifest.theme_color, "#04251C");
+    assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 3);
+
+    for (const icon of manifest.icons) {
+      const iconFile = path.join(publicDir, icon.src.replace(/^\/+/, ""));
+      assert.ok(fs.existsSync(iconFile), `Icon missing: ${icon.src}`);
+      assert.ok(fs.statSync(iconFile).size > 1000, `Icon too small: ${icon.src}`);
+    }
+
+    assert.ok(fs.existsSync(swPath), "public/inbox-sw.js must exist");
+    const swContent = fs.readFileSync(swPath, "utf8");
+    assert.ok(swContent.includes('"/api/"'), "SW must bypass /api/ routes");
+    assert.ok(swContent.includes("notificationclick"), "SW must handle notificationclick");
   });
 });
