@@ -233,6 +233,7 @@ export default function InboxClient({
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const selectedPhoneRef = useRef<string | null>(null);
@@ -268,12 +269,20 @@ export default function InboxClient({
       }
     }
     setSelectedPhone(cleanPhone);
+    if (typeof window !== "undefined") {
+      try {
+        window.scrollTo(0, 0);
+      } catch {
+        // ignore scroll errors
+      }
+    }
   }, []);
 
   const closeConversationToList = useCallback(() => {
     setSelectedPhone(null);
     if (typeof window !== "undefined") {
       try {
+        window.scrollTo(0, 0);
         const currentUrlPhone =
           new URLSearchParams(window.location.search).get("phone")?.trim() || null;
         if (currentUrlPhone) {
@@ -431,6 +440,11 @@ export default function InboxClient({
 
   useEffect(() => {
     try {
+      window.scrollTo(0, 0);
+    } catch {
+      // ignore scroll errors
+    }
+    try {
       const saved = window.localStorage.getItem(SOUND_PREF_KEY);
       if (saved === "0") setSoundEnabled(false);
     } catch {
@@ -547,7 +561,12 @@ export default function InboxClient({
   }, [selectedPhone, authenticated, fetchThread]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: messages.length <= 1 ? "auto" : "smooth",
+    });
   }, [messages.length, selectedPhone]);
 
   useEffect(() => {
@@ -868,7 +887,7 @@ export default function InboxClient({
   // -------------------------------------------------------------------------
   if (!authenticated) {
     return (
-      <main className="min-h-screen w-full overflow-x-hidden bg-[#04251C] px-4 py-10 flex items-center justify-center">
+      <main className="h-full w-full overflow-y-auto overflow-x-hidden bg-[#04251C] px-4 py-10 flex items-center justify-center">
         <div className="w-full max-w-sm rounded-2xl border border-[#C9A44C]/40 bg-[#063B2C]/80 p-6 sm:p-8 shadow-2xl text-white">
           <div className="flex flex-col items-center text-center">
             <BrandMark size={48} />
@@ -1023,7 +1042,7 @@ export default function InboxClient({
   const totalUnread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
 
   return (
-    <div className="flex flex-col h-[100dvh] w-full max-w-full overflow-x-hidden bg-[#F6F8F7]">
+    <div className="flex flex-col h-full w-full max-w-full overflow-hidden bg-[#F6F8F7]">
       {/* Top Emerald Header */}
       <header className="shrink-0 bg-[#04251C] text-white border-b border-[#C9A44C]/40 px-3 sm:px-5 pt-[max(0.625rem,env(safe-area-inset-top))] pb-2.5">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 min-w-0">
@@ -1186,12 +1205,12 @@ export default function InboxClient({
       )}
 
       {/* Main Master-Detail Workspace */}
-      <div className="flex-1 min-h-0 w-full grid grid-cols-1 md:grid-cols-[340px_1fr] lg:grid-cols-[380px_1fr] overflow-hidden">
+      <div className="flex-1 min-h-0 w-full grid grid-cols-1 grid-rows-[minmax(0,1fr)] md:grid-cols-[340px_1fr] lg:grid-cols-[380px_1fr] overflow-hidden">
         {/* Conversation List Pane */}
         <aside
           className={`${
             selectedPhone ? "hidden md:flex" : "flex"
-          } flex-col min-h-0 min-w-0 border-l border-[#E3EAE7] bg-white overflow-hidden`}
+          } h-full flex-col min-h-0 min-w-0 border-l border-[#E3EAE7] bg-white overflow-hidden`}
         >
           <div className="shrink-0 px-3.5 py-2.5 border-b border-[#E3EAE7] bg-[#F6F8F7] flex items-center justify-between">
             <span className="text-xs font-bold text-[#04251C]">
@@ -1200,7 +1219,7 @@ export default function InboxClient({
             <span className="text-[10px] text-[#4D615A]">تحديث تلقائي كل 4 ثوانٍ</span>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#E3EAE7]">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-[#E3EAE7]">
             {listLoading && conversations.length === 0 ? (
               <div className="p-6 text-center text-xs text-[#4D615A]">جاري تحميل المحادثات...</div>
             ) : conversations.length === 0 ? (
@@ -1270,7 +1289,7 @@ export default function InboxClient({
         <section
           className={`${
             selectedPhone ? "flex" : "hidden md:flex"
-          } flex-col min-h-0 min-w-0 bg-[#EFEAE2] overflow-hidden`}
+          } h-full flex-col min-h-0 min-w-0 bg-[#EFEAE2] overflow-hidden`}
         >
           {!selectedPhone ? (
             <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#F6F8F7]">
@@ -1397,7 +1416,10 @@ export default function InboxClient({
               )}
 
               {/* Messages Stream */}
-              <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-5 py-4 space-y-3 wa-chat-wallpaper">
+              <div
+                ref={messagesContainerRef}
+                className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-5 py-4 space-y-3 wa-chat-wallpaper"
+              >
                 {threadLoading && messages.length === 0 ? (
                   <div className="text-center text-xs text-[#4D615A] py-8">جاري تحميل الرسائل...</div>
                 ) : messages.length === 0 ? (

@@ -45,7 +45,10 @@ export default async function InboxPage() {
   const initialAuthenticated = passwordConfigured && verifyInboxSessionToken(token);
 
   return (
-    <div dir="rtl" className={`${plexArabic.className} min-h-screen w-full overflow-x-hidden bg-[#F6F8F7] text-[#04251C]`}>
+    <div
+      dir="rtl"
+      className={`${plexArabic.className} fixed inset-0 w-full overflow-hidden overscroll-none bg-[#04251C] text-[#04251C]`}
+    >
       <InboxClient
         initialAuthenticated={initialAuthenticated}
         passwordConfigured={passwordConfigured}
