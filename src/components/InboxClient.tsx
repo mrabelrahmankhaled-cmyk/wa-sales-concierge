@@ -236,7 +236,63 @@ export default function InboxClient({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const selectedPhoneRef = useRef<string | null>(null);
+  const hasPushedThreadHistoryRef = useRef(false);
   selectedPhoneRef.current = selectedPhone;
+
+  const openConversation = useCallback((phone: string) => {
+    const cleanPhone = phone.trim();
+    if (!cleanPhone) return;
+    if (typeof window !== "undefined") {
+      try {
+        const currentUrlPhone =
+          new URLSearchParams(window.location.search).get("phone")?.trim() || null;
+        const nextUrl = `/inbox?phone=${encodeURIComponent(cleanPhone)}`;
+        if (currentUrlPhone) {
+          if (currentUrlPhone !== cleanPhone) {
+            window.history.replaceState(
+              { ...(window.history.state ?? {}), raddakView: "thread", phone: cleanPhone },
+              "",
+              nextUrl
+            );
+          }
+        } else {
+          window.history.pushState(
+            { ...(window.history.state ?? {}), raddakView: "thread", phone: cleanPhone },
+            "",
+            nextUrl
+          );
+          hasPushedThreadHistoryRef.current = true;
+        }
+      } catch {
+        // ignore History API errors
+      }
+    }
+    setSelectedPhone(cleanPhone);
+  }, []);
+
+  const closeConversationToList = useCallback(() => {
+    setSelectedPhone(null);
+    if (typeof window !== "undefined") {
+      try {
+        const currentUrlPhone =
+          new URLSearchParams(window.location.search).get("phone")?.trim() || null;
+        if (currentUrlPhone) {
+          if (hasPushedThreadHistoryRef.current) {
+            hasPushedThreadHistoryRef.current = false;
+            window.history.back();
+          } else {
+            window.history.replaceState(
+              { ...(window.history.state ?? {}), raddakView: "list", phone: null },
+              "",
+              "/inbox"
+            );
+          }
+        }
+      } catch {
+        // ignore History API errors
+      }
+    }
+  }, []);
 
   const fetchConversations = useCallback(async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setListLoading(true);
@@ -335,7 +391,7 @@ export default function InboxClient({
             }
             return false;
           });
-          setSelectedPhone(matched ? matched.phone : rawTarget);
+          openConversation(matched ? matched.phone : rawTarget);
         }
       }
     } catch {
@@ -343,7 +399,7 @@ export default function InboxClient({
     } finally {
       if (!opts?.silent) setListLoading(false);
     }
-  }, []);
+  }, [openConversation]);
 
   const fetchThread = useCallback(async (phone: string, opts?: { silent?: boolean }) => {
     if (!opts?.silent) setThreadLoading(true);
@@ -383,10 +439,25 @@ export default function InboxClient({
     try {
       const params = new URLSearchParams(window.location.search);
       const phoneParam = params.get("phone")?.trim();
-      if (phoneParam) pendingDeepLinkPhoneRef.current = phoneParam;
+      if (phoneParam) {
+        pendingDeepLinkPhoneRef.current = phoneParam;
+        // Rewrite the base entry to /inbox so opening the deep-linked thread pushes above the list.
+        window.history.replaceState(
+          { ...(window.history.state ?? {}), raddakView: "list", phone: null },
+          "",
+          "/inbox"
+        );
+      }
     } catch {
       // ignore URL errors
     }
+
+    const onPopState = () => {
+      const urlPhone = new URLSearchParams(window.location.search).get("phone")?.trim() || null;
+      hasPushedThreadHistoryRef.current = Boolean(urlPhone);
+      setSelectedPhone(urlPhone);
+    };
+    window.addEventListener("popstate", onPopState);
 
     // Detect standalone PWA install state and iOS Safari
     const standalone =
@@ -416,7 +487,7 @@ export default function InboxClient({
     const onSwMessage = (event: MessageEvent) => {
       const msgData = event.data as { type?: string; phone?: string | null } | null;
       if (msgData?.type === "RADDAK_OPEN_PHONE" && msgData.phone) {
-        setSelectedPhone(msgData.phone);
+        openConversation(msgData.phone);
       }
     };
     if ("serviceWorker" in window.navigator) {
@@ -430,13 +501,14 @@ export default function InboxClient({
     }
 
     return () => {
+      window.removeEventListener("popstate", onPopState);
       window.removeEventListener("beforeinstallprompt", onBeforeInstall);
       window.removeEventListener("appinstalled", onAppInstalled);
       if ("serviceWorker" in window.navigator) {
         window.navigator.serviceWorker.removeEventListener("message", onSwMessage);
       }
     };
-  }, []);
+  }, [openConversation]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -466,6 +538,7 @@ export default function InboxClient({
     setConfirmDeleteOpen(false);
     setReplyingTo(null);
     setReactionPickerMsgId(null);
+    setEmojiBarOpen(false);
     if (selectedPhone && authenticated) {
       setActionError(null);
       setActionSuccess(null);
@@ -584,7 +657,7 @@ export default function InboxClient({
   async function handleLogout() {
     await fetch("/api/inbox/auth", { method: "DELETE" }).catch(() => undefined);
     setAuthenticated(false);
-    setSelectedPhone(null);
+    closeConversationToList();
     setActiveConversation(null);
     setMessages([]);
     setConversations([]);
@@ -653,7 +726,7 @@ export default function InboxClient({
         return;
       }
       setConversations((prev) => prev.filter((c) => c.phone !== targetPhone));
-      setSelectedPhone(null);
+      closeConversationToList();
       setActiveConversation(null);
       setMessages([]);
       setConfirmDeleteOpen(false);
@@ -1144,7 +1217,7 @@ export default function InboxClient({
                   <button
                     key={conv.phone}
                     type="button"
-                    onClick={() => setSelectedPhone(conv.phone)}
+                    onClick={() => openConversation(conv.phone)}
                     className={`w-full text-right px-3.5 py-3 transition cursor-pointer flex flex-col gap-1.5 min-w-0 ${
                       isSelected
                         ? "bg-[#063B2C]/8 border-r-4 border-r-[#C9A44C]"
@@ -1216,7 +1289,7 @@ export default function InboxClient({
                 <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
-                    onClick={() => setSelectedPhone(null)}
+                    onClick={closeConversationToList}
                     aria-label="العودة للمحادثات"
                     className="md:hidden shrink-0 rounded-lg border border-[#E3EAE7] bg-[#F6F8F7] px-2.5 py-1.5 text-xs font-semibold text-[#04251C] cursor-pointer"
                   >
