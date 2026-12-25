@@ -1,15 +1,30 @@
 import type { Metadata, Viewport } from "next";
 import ClinicOnboardingForm from "@/components/ClinicOnboardingForm";
 
-const TITLE = "رَدّك | استمارة تفعيل عيادة جديدة";
+const TITLE = "استمارة تفعيل العيادة والتجربة المجانية | رَدّك";
 const DESCRIPTION =
-  "استمارة اعتماد بيانات العيادة (الخدمات والأسعار والسياسات) لتفعيل موظفة الحجوزات الذكية رَدّك على واتساب.";
+  "سجّل بيانات عيادتك (الخدمات والأسعار والفروع) لتجهيز نسخة تجريبية مجانية حية من موظف واتساب الذكي رَدّك لعيادات التجميل والأسنان في السعودية خلال 24 ساعة.";
 
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
-  robots: { index: false, follow: false },
-  openGraph: { title: TITLE, description: DESCRIPTION, locale: "ar_SA", type: "website" },
+  alternates: { canonical: "/onboard" },
+  robots: { index: true, follow: true },
+  openGraph: {
+    title: TITLE,
+    description: DESCRIPTION,
+    url: "/onboard",
+    siteName: "رَدّك | Raddak",
+    locale: "ar_SA",
+    type: "website",
+    images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: TITLE }],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: TITLE,
+    description: DESCRIPTION,
+    images: ["/opengraph-image"],
+  },
 };
 
 export const viewport: Viewport = {

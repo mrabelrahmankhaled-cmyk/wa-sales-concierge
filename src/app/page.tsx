@@ -7,9 +7,55 @@ import SiteHeader from "@/components/landing/SiteHeader";
 import { plexArabic } from "@/components/landing/fonts";
 import { WHATSAPP_DISPLAY, WHATSAPP_URL } from "@/components/landing/tokens";
 
-const TITLE = "رَدّك — مساعد الحجز الذكي لعيادات التجميل والأسنان على واتساب";
+const TITLE = "رَدّك | موظف واتساب ذكي للعيادات وحجز المواعيد بالذكاء الاصطناعي في السعودية";
 const DESCRIPTION =
-  "رَدّك يرد على مراجعي عيادتكم باللهجة السعودية خلال ثوانٍ على مدار الساعة، ويجمع بيانات الحجز كاملة لتصل مباشرة إلى شيت وإيميل الاستقبال. جرّبوه بأسعار وفروع عيادتكم مجاناً.";
+  "موظف واتساب ذكي للعيادات ورد تلقائي واتساب لعيادات الأسنان والتجميل بالسعودية باللهجة السعودية 24/7؛ حجز مواعيد العيادات بالذكاء الاصطناعي وإرسالها للاستقبال. جرّبه مجاناً.";
+
+const JSON_LD = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://raddak.app/#organization",
+      name: "رَدّك | Raddak",
+      url: "https://raddak.app",
+      logo: "https://raddak.app/icon",
+      areaServed: { "@type": "Country", name: "Saudi Arabia" },
+      contactPoint: {
+        "@type": "ContactPoint",
+        telephone: "+966-59-414-9566",
+        contactType: "sales",
+        areaServed: "SA",
+        availableLanguage: ["ar", "en"],
+      },
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://raddak.app/#website",
+      url: "https://raddak.app",
+      name: "رَدّك | Raddak",
+      inLanguage: "ar-SA",
+      publisher: { "@id": "https://raddak.app/#organization" },
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://raddak.app/#software",
+      name: "رَدّك — موظف واتساب الذكي للعيادات",
+      applicationCategory: "BusinessApplication",
+      operatingSystem: "Web, WhatsApp Cloud API",
+      inLanguage: "ar-SA",
+      description: DESCRIPTION,
+      provider: { "@id": "https://raddak.app/#organization" },
+      offers: {
+        "@type": "Offer",
+        price: "490",
+        priceCurrency: "SAR",
+        availability: "https://schema.org/InStock",
+        url: "https://raddak.app/onboard",
+      },
+    },
+  ],
+};
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://raddak.app"),
@@ -20,12 +66,12 @@ export const metadata: Metadata = {
     title: TITLE,
     description: DESCRIPTION,
     url: "/",
-    siteName: "رَدّك",
+    siteName: "رَدّك | Raddak",
     locale: "ar_SA",
     type: "website",
-    images: [{ url: "/og-raddak.jpg", width: 1200, height: 630, alt: "رَدّك — مساعد الحجز الذكي على واتساب" }],
+    images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: TITLE }],
   },
-  twitter: { card: "summary_large_image", title: TITLE, description: DESCRIPTION, images: ["/og-raddak.jpg"] },
+  twitter: { card: "summary_large_image", title: TITLE, description: DESCRIPTION, images: ["/opengraph-image"] },
 };
 
 const SERVICES = [
@@ -73,6 +119,10 @@ const btnSecondary =
 export default function HomePage() {
   return (
     <div className={`${plexArabic.className} min-h-screen bg-white text-[#04251C] antialiased`}>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD) }}
+      />
       <AnnouncementBar />
       <SiteHeader />
 

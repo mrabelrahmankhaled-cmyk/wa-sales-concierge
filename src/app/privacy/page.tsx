@@ -5,11 +5,35 @@ import { plexArabic } from "@/components/landing/fonts";
 import { WHATSAPP_DISPLAY, WHATSAPP_URL } from "@/components/landing/tokens";
 
 export const metadata: Metadata = {
-  title: "سياسة الخصوصية — رَدّك | Privacy Policy",
+  title: "سياسة الخصوصية وحماية البيانات | رَدّك",
   description:
-    "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لخدمات الرد الذكي وتنظيم حجوزات العيادات عبر واتساب.",
+    "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لخدمات الرد التلقائي وحجز مواعيد العيادات عبر واتساب في السعودية.",
   alternates: { canonical: "/privacy" },
   robots: { index: true, follow: true },
+  openGraph: {
+    title: "سياسة الخصوصية وحماية البيانات | رَدّك",
+    description:
+      "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لخدمات الرد التلقائي وحجز مواعيد العيادات عبر واتساب في السعودية.",
+    url: "/privacy",
+    siteName: "رَدّك | Raddak",
+    locale: "ar_SA",
+    type: "website",
+    images: [
+      {
+        url: "/opengraph-image",
+        width: 1200,
+        height: 630,
+        alt: "سياسة الخصوصية وحماية البيانات | رَدّك",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "سياسة الخصوصية وحماية البيانات | رَدّك",
+    description:
+      "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لخدمات الرد التلقائي وحجز مواعيد العيادات عبر واتساب في السعودية.",
+    images: ["/opengraph-image"],
+  },
 };
 
 const UPDATED_DATE_AR = "23 ديسمبر 2026";

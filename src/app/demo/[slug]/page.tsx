@@ -26,9 +26,9 @@ export async function generateMetadata({
     const clinic = isClinicStore(store.config);
     const isRaddakSales = slug === "raddak-sales";
     const title = isRaddakSales
-      ? "رَدّك | تجربة مساعد رَدّك الذكي للعيادات"
+      ? "تجربة مساعد رَدّك الذكي للعيادات على واتساب | رَدّك"
       : clinic
-        ? `رَدّك | تجربة المساعد الذكي — ${storeName}`
+        ? `تجربة موظف الحجوزات الذكي — ${storeName} | رَدّك`
         : `تجربة المساعد الذكي — ${storeName}`;
     const description = isRaddakSales
       ? "تحدث مباشرة مع مساعد رَدّك الذكي وتعرّف على عرض الإطلاق (490 ريال/شهرياً) والنسخة التجريبية المجانية لعيادتك خلال 24 ساعة."
@@ -36,19 +36,27 @@ export async function generateMetadata({
         ? "موظفة حجوزات ذكية على واتساب 24 ساعة باللهجة السعودية — ردود فورية من أسعار العيادة المعتمدة وحجز جاهز للاستقبال."
         : `جرّب مستشار المبيعات الذكي المخصص لمتجر ${storeName}: رد فوري على الأسعار وتوفر القطع وتابي وتمارا وروابط الشراء المباشرة.`;
 
+    const canonicalPath = `/demo/${encodeURIComponent(slug)}`;
+
     return {
       title,
       description,
+      alternates: { canonical: canonicalPath },
+      robots: isRaddakSales ? { index: true, follow: true } : { index: false, follow: false },
       openGraph: {
         title,
         description,
+        url: canonicalPath,
+        siteName: "رَدّك | Raddak",
         locale: "ar_SA",
         type: "website",
+        images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: title }],
       },
       twitter: {
-        card: "summary",
+        card: "summary_large_image",
         title,
         description,
+        images: ["/opengraph-image"],
       },
     };
   } catch (error) {

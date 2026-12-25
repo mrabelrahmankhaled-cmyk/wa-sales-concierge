@@ -1547,3 +1547,60 @@ describe("16. /inbox PWA Manifest, Icons & Service Worker", () => {
     assert.ok(swContent.includes("notificationclick"), "SW must handle notificationclick");
   });
 });
+
+describe("17. Technical SEO: robots.ts, sitemap.ts, icon.tsx & opengraph-image.tsx", () => {
+  it("exposes valid robots rules, clean public sitemap, and PNG metadata images", async () => {
+    const { default: robots } = await import("../src/app/robots");
+    const { default: sitemap } = await import("../src/app/sitemap");
+    const { default: icon, size: iconSize, contentType: iconType } = await import("../src/app/icon");
+    const { default: appleIcon, size: appleSize, contentType: appleType } = await import(
+      "../src/app/apple-icon"
+    );
+    const { default: opengraphImage, size: ogSize, contentType: ogType } = await import(
+      "../src/app/opengraph-image"
+    );
+
+    const robotsConfig = robots();
+    assert.equal(robotsConfig.sitemap, "https://raddak.app/sitemap.xml");
+    const rules = Array.isArray(robotsConfig.rules) ? robotsConfig.rules : [robotsConfig.rules];
+    const faviconRule = rules.find((r) => r.userAgent === "Google-Favicon");
+    assert.ok(faviconRule, "Must explicitly allow Google-Favicon");
+    assert.equal(faviconRule.allow, "/");
+
+    const starRule = rules.find((r) => r.userAgent === "*");
+    assert.ok(starRule, "Must include wildcard rule");
+    assert.equal(starRule.allow, "/");
+    assert.deepEqual(starRule.disallow, ["/api/", "/inbox", "/inbox/"]);
+
+    const entries = sitemap();
+    assert.deepEqual(
+      entries.map((e) => ({ url: e.url, priority: e.priority })),
+      [
+        { url: "https://raddak.app", priority: 1.0 },
+        { url: "https://raddak.app/onboard", priority: 0.9 },
+        { url: "https://raddak.app/demo/raddak-sales", priority: 0.8 },
+        { url: "https://raddak.app/privacy", priority: 0.3 },
+      ]
+    );
+    assert.ok(!entries.some((e) => e.url.includes("/inbox") || e.url.includes("/api")));
+
+    assert.deepEqual(iconSize, { width: 192, height: 192 });
+    assert.equal(iconType, "image/png");
+    assert.deepEqual(appleSize, { width: 180, height: 180 });
+    assert.equal(appleType, "image/png");
+    assert.deepEqual(ogSize, { width: 1200, height: 630 });
+    assert.equal(ogType, "image/png");
+
+    const assertValidPngResponse = async (res: Response, label: string) => {
+      assert.equal(res.status, 200, `${label} must return 200`);
+      assert.ok((res.headers.get("content-type") ?? "").includes("image/png"), `${label} must be image/png`);
+      const buf = new Uint8Array(await res.arrayBuffer());
+      assert.ok(buf.length > 500, `${label} must be non-empty PNG`);
+      assert.deepEqual([...buf.slice(0, 4)], [0x89, 0x50, 0x4e, 0x47], `${label} PNG magic header`);
+    };
+
+    await assertValidPngResponse(icon(), "icon.tsx");
+    await assertValidPngResponse(appleIcon(), "apple-icon.tsx");
+    await assertValidPngResponse(opengraphImage(), "opengraph-image.tsx");
+  });
+});

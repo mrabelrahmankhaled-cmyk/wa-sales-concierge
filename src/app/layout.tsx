@@ -1,27 +1,39 @@
+import { Analytics } from "@vercel/analytics/next";
 import type { Metadata } from "next";
+import TrackingScripts from "@/components/TrackingScripts";
 import "./globals.css";
 
-const SITE_TITLE = "رَدّك — مساعد الحجز الذكي لعيادات التجميل والأسنان على واتساب";
-const SITE_DESCRIPTION =
-  "رَدّك يرد على مراجعي عيادتكم باللهجة السعودية خلال ثوانٍ على مدار الساعة، ويجمع بيانات الحجز كاملة لتصل مباشرة إلى شيت وإيميل الاستقبال.";
+const ROOT_TITLE = "رَدّك | موظف واتساب ذكي للعيادات وحجز المواعيد بالذكاء الاصطناعي في السعودية";
+const ROOT_DESCRIPTION =
+  "موظف واتساب ذكي للعيادات ورد تلقائي واتساب لعيادات الأسنان والتجميل بالسعودية باللهجة السعودية 24/7؛ حجز مواعيد العيادات بالذكاء الاصطناعي وإرسالها للاستقبال. جرّبه مجاناً.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://raddak.app"),
-  title: SITE_TITLE,
-  description: SITE_DESCRIPTION,
+  title: ROOT_TITLE,
+  description: ROOT_DESCRIPTION,
+  applicationName: "رَدّك",
+  alternates: { canonical: "/" },
   openGraph: {
-    title: SITE_TITLE,
-    description: SITE_DESCRIPTION,
-    siteName: "رَدّك",
+    title: ROOT_TITLE,
+    description: ROOT_DESCRIPTION,
+    url: "https://raddak.app",
+    siteName: "رَدّك | Raddak",
     locale: "ar_SA",
     type: "website",
-    images: [{ url: "/og-raddak.jpg", width: 1200, height: 630, alt: "رَدّك — مساعد الحجز الذكي على واتساب" }],
+    images: [
+      {
+        url: "/opengraph-image",
+        width: 1200,
+        height: 630,
+        alt: ROOT_TITLE,
+      },
+    ],
   },
   twitter: {
     card: "summary_large_image",
-    images: ["/og-raddak.jpg"],
-    title: SITE_TITLE,
-    description: SITE_DESCRIPTION,
+    title: ROOT_TITLE,
+    description: ROOT_DESCRIPTION,
+    images: ["/opengraph-image"],
   },
 };
 
@@ -32,7 +44,11 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="ar" dir="rtl">
-      <body className="antialiased min-h-screen">{children}</body>
+      <body className="antialiased min-h-screen">
+        {children}
+        <Analytics />
+        <TrackingScripts />
+      </body>
     </html>
   );
 }
