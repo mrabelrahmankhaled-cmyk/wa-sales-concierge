@@ -13,6 +13,9 @@ export const metadata: Metadata = {
   description: ROOT_DESCRIPTION,
   applicationName: "رَدّك",
   alternates: { canonical: "/" },
+  verification: {
+    google: "7X-4GDfykVxQOhfg_dZx8Qs7MSaaBwVsfWSeWxwjx7k",
+  },
   openGraph: {
     title: ROOT_TITLE,
     description: ROOT_DESCRIPTION,
