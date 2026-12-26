@@ -11,6 +11,8 @@ import {
 } from "@/lib/agent";
 import { scheduleBackgroundTask } from "@/lib/backgroundTasks";
 import { notifyBookingFromAgentResult } from "@/lib/bookingNotifier";
+import type { ClinicOnboardingSubmission } from "@/lib/clinicOnboarding";
+import { processClinicOnboardingIntake } from "@/lib/onboarding-pipeline";
 import { logSafe, safeErrorCode } from "@/lib/safeLog";
 import { loadStore, StoreNotFoundError } from "@/lib/store";
 
@@ -74,6 +76,25 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           }),
         "web_booking_notify"
       );
+    }
+    if (result.onboardingLead) {
+      const onboardCall = result.toolCalls.find(
+        (tc) =>
+          tc.name === "capture_clinic_onboarding_lead" &&
+          tc.result.ok === true &&
+          tc.result.submission
+      );
+      if (onboardCall) {
+        scheduleBackgroundTask(
+          () =>
+            processClinicOnboardingIntake({
+              submission: onboardCall.result.submission as ClinicOnboardingSubmission,
+              source: "whatsapp_ai",
+              referenceId: result.onboardingLead!.referenceId,
+            }),
+          "web_onboard_intake"
+        );
+      }
     }
     return NextResponse.json(result, { status: 200 });
   } catch (error) {

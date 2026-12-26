@@ -9,7 +9,9 @@ import {
   type GenAIClientLike,
 } from "./agent";
 import { notifyBookingFromAgentResult } from "./bookingNotifier";
+import type { ClinicOnboardingSubmission } from "./clinicOnboarding";
 import { resetDedupMemory } from "./dedup";
+import { processClinicOnboardingIntake } from "./onboarding-pipeline";
 import {
   claimWaMessageId,
   getInboxMessages,
@@ -23,7 +25,11 @@ import {
 } from "./inbox-store";
 import { logSafe, safeErrorCode } from "./safeLog";
 import { isClinicStore, isDemoStore, loadStore } from "./store";
-import { notifyTelegramInboundAlert } from "./telegram-notifier";
+import {
+  forwardWhatsAppMediaToTelegram,
+  isTelegramConfigured,
+  notifyTelegramInboundAlert,
+} from "./telegram-notifier";
 import type { LoadedStore } from "./types";
 import { resolveWhatsAppTenant } from "./whatsappTenants";
 
@@ -104,6 +110,10 @@ export interface ExtractedWhatsAppMessage {
   contextMessageId?: string;
   reactionTargetId?: string;
   reactionEmoji?: string;
+  mediaId?: string;
+  mediaMimeType?: string;
+  mediaFilename?: string;
+  mediaCaption?: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -192,6 +202,13 @@ export function extractWhatsAppMessages(payload: unknown): ExtractedWhatsAppMess
         const reactionEmoji =
           reactionObj && typeof reactionObj.emoji === "string" ? reactionObj.emoji : undefined;
 
+        const mediaTypes = new Set(["image", "document", "audio", "voice", "video"]);
+        const mediaObj = mediaTypes.has(type) ? asRecord(msg[type]) : null;
+        const mediaId = mediaObj ? nonEmptyString(mediaObj.id) : undefined;
+        const mediaMimeType = mediaObj ? nonEmptyString(mediaObj.mime_type) : undefined;
+        const mediaFilename = mediaObj ? nonEmptyString(mediaObj.filename) : undefined;
+        const mediaCaption = mediaObj ? nonEmptyString(mediaObj.caption) : undefined;
+
         extracted.push({
           id,
           from,
@@ -202,6 +219,10 @@ export function extractWhatsAppMessages(payload: unknown): ExtractedWhatsAppMess
           ...(contextMessageId ? { contextMessageId } : {}),
           ...(reactionTargetId ? { reactionTargetId } : {}),
           ...(reactionEmoji !== undefined ? { reactionEmoji } : {}),
+          ...(mediaId ? { mediaId } : {}),
+          ...(mediaMimeType ? { mediaMimeType } : {}),
+          ...(mediaFilename ? { mediaFilename } : {}),
+          ...(mediaCaption ? { mediaCaption } : {}),
         });
       }
     }
@@ -461,7 +482,7 @@ export function getWebhookDefaultDependencies(): WebhookDependencies | undefined
 function buildNonTextReply(store: LoadedStore): string {
   const { config } = store;
   if (isRaddakSalesStore(config)) {
-    return `يا هلا وحياك الله في *رَدّك* 🌿\nحالياً أقدر أخدمك عبر الرسائل النصية فقط 🙏 ياليت ترسل استفسارك عن باقة العيادات أو طلب النسخة التجريبية كتابةً، وأبشر بالرد الفوري!`;
+    return `تم استلام المرفق بنجاح وحوّلناه لفريق التجهيز في *رَدّك* ✅🌿\nإذا كانت هذه قائمة أسعار عيادتكم ففريقنا بيراجعها فوراً، وللمحادثة السريعة أخدمك هنا عبر الرسائل النصية — ياليت ترسل لي *اسم العيادة والمدينة* عشان نربطها بطلب النسخة التجريبية المجانية!`;
   }
   if (isClinicStore(config)) {
     const contact = isDemoStore(config) ? "" : `، أو تواصلوا مباشرة مع الاستقبال على ${config.humanHandoffPhone}`;
@@ -530,7 +551,11 @@ export async function handleWhatsAppWebhookPost(
         ? msg.type.trim().toLowerCase() === "reaction"
           ? REACTION_INBOX_LABEL
           : SYSTEM_EVENT_INBOX_LABEL
-        : NON_TEXT_INBOX_LABEL;
+        : msg.mediaFilename
+          ? `[📎 ملف مرفق: ${msg.mediaFilename}]${msg.mediaCaption ? ` ${msg.mediaCaption}` : ""}`
+          : msg.mediaCaption
+            ? `${NON_TEXT_INBOX_LABEL} ${msg.mediaCaption}`
+            : NON_TEXT_INBOX_LABEL;
 
     // Fetch prior history before appending the current message so we can hydrate cold sessions & quote previews.
     const priorInboxMsgs = await getInboxMessages(msg.from, redisOpts);
@@ -599,18 +624,37 @@ export async function handleWhatsAppWebhookPost(
         slug: tenant.slug,
         status: "ai_paused",
       });
-      await notifyTelegramInboundAlert({
-        storeSlug: tenant.slug,
-        phone: conversation.phone,
-        customerName: conversation.customerName,
-        inboundText,
-        aiPaused: true,
-        handedOff: false,
-        isNewLead,
-        isMedia: !isText,
-        lastPriorTimestamp,
-        fetchImpl: deps?.fetchImpl,
-      });
+      let mediaForwarded = false;
+      if (!isText && msg.mediaId && isTelegramConfigured()) {
+        const fwd = await forwardWhatsAppMediaToTelegram({
+          storeSlug: tenant.slug,
+          phone: conversation.phone,
+          customerName: conversation.customerName,
+          mediaId: msg.mediaId,
+          mediaType: msg.type,
+          mimeType: msg.mediaMimeType,
+          filename: msg.mediaFilename,
+          caption: msg.mediaCaption,
+          accessToken: tenant.accessToken,
+          aiPaused: true,
+          fetchImpl: deps?.fetchImpl,
+        });
+        mediaForwarded = fwd.sent;
+      }
+      if (!mediaForwarded) {
+        await notifyTelegramInboundAlert({
+          storeSlug: tenant.slug,
+          phone: conversation.phone,
+          customerName: conversation.customerName,
+          inboundText,
+          aiPaused: true,
+          handedOff: false,
+          isNewLead,
+          isMedia: !isText,
+          lastPriorTimestamp,
+          fetchImpl: deps?.fetchImpl,
+        });
+      }
       continue;
     }
 
@@ -624,7 +668,7 @@ export async function handleWhatsAppWebhookPost(
         fetchImpl: deps?.fetchImpl,
       });
 
-    // Non-text messages (images, voice notes, stickers, locations, ...)
+    // Non-text messages (images, voice notes, documents, stickers, locations, ...)
     if (!isText) {
       const reply = buildNonTextReply(store);
       const sendRes = await send(reply);
@@ -640,19 +684,38 @@ export async function handleWhatsAppWebhookPost(
         redisOpts
       );
       replies.push({ to: msg.from, reply, handedOff: false });
-      await notifyTelegramInboundAlert({
-        storeSlug: tenant.slug,
-        phone: conversation.phone,
-        customerName: conversation.customerName,
-        inboundText,
-        aiReply: reply,
-        aiPaused: false,
-        handedOff: false,
-        isNewLead,
-        isMedia: true,
-        lastPriorTimestamp,
-        fetchImpl: deps?.fetchImpl,
-      });
+      let mediaForwarded = false;
+      if (msg.mediaId && isTelegramConfigured()) {
+        const fwd = await forwardWhatsAppMediaToTelegram({
+          storeSlug: tenant.slug,
+          phone: conversation.phone,
+          customerName: conversation.customerName,
+          mediaId: msg.mediaId,
+          mediaType: msg.type,
+          mimeType: msg.mediaMimeType,
+          filename: msg.mediaFilename,
+          caption: msg.mediaCaption,
+          accessToken: tenant.accessToken,
+          aiPaused: false,
+          fetchImpl: deps?.fetchImpl,
+        });
+        mediaForwarded = fwd.sent;
+      }
+      if (!mediaForwarded) {
+        await notifyTelegramInboundAlert({
+          storeSlug: tenant.slug,
+          phone: conversation.phone,
+          customerName: conversation.customerName,
+          inboundText,
+          aiReply: reply,
+          aiPaused: false,
+          handedOff: false,
+          isNewLead,
+          isMedia: true,
+          lastPriorTimestamp,
+          fetchImpl: deps?.fetchImpl,
+        });
+      }
       continue;
     }
 
@@ -738,6 +801,33 @@ export async function handleWhatsAppWebhookPost(
         conversationId,
         fetchImpl: deps?.fetchImpl,
       });
+    }
+
+    if (agentResult?.onboardingLead) {
+      const onboardCall = agentResult.toolCalls.find(
+        (tc) =>
+          tc.name === "capture_clinic_onboarding_lead" &&
+          tc.result.ok === true &&
+          tc.result.submission
+      );
+      if (onboardCall) {
+        try {
+          await processClinicOnboardingIntake({
+            submission: onboardCall.result.submission as ClinicOnboardingSubmission,
+            source: "whatsapp_ai",
+            referenceId: agentResult.onboardingLead.referenceId,
+            whatsappPhone: conversation.phone,
+            fetchImpl: deps?.fetchImpl,
+            redisFetchImpl: deps?.redisFetchImpl,
+          });
+        } catch (error) {
+          logSafe("error", "whatsapp_onboard_intake", {
+            slug: tenant.slug,
+            referenceId: agentResult.onboardingLead.referenceId,
+            errorCode: safeErrorCode(error),
+          });
+        }
+      }
     }
 
     await notifyTelegramInboundAlert({

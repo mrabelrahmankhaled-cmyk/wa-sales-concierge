@@ -175,6 +175,12 @@ export interface BookingConfirmation {
   resolvedDate: string;
 }
 
+export interface OnboardingLeadConfirmation {
+  referenceId: string;
+  slug: string;
+  clinicName: string;
+}
+
 export interface ToolCallTrace {
   name: string;
   args: Record<string, unknown>;
@@ -187,6 +193,8 @@ export interface SalesAgentResult {
   handedOff: boolean;
   /** Present when `capture_booking_request` succeeded on this turn (clinic vertical). */
   booking?: BookingConfirmation;
+  /** Present when `capture_clinic_onboarding_lead` succeeded on this turn (`raddak-sales`). */
+  onboardingLead?: OnboardingLeadConfirmation;
   modelUsed: string;
   debugError?: string;
 }

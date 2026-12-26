@@ -6,6 +6,13 @@ import {
   type Part,
 } from "@google/genai";
 import { captureBookingRequest, describeRiyadhToday } from "./clinic";
+import {
+  buildClinicFilesFromOnboarding,
+  ClinicOnboardingError,
+  formatRiyadhTimestamp,
+  type ClinicOnboardingSubmission,
+} from "./clinicOnboarding";
+import { generateOnboardingReferenceId } from "./onboarding-pipeline";
 import { logSafe, safeErrorCode } from "./safeLog";
 import {
   escalateToHuman,
@@ -18,6 +25,7 @@ import {
 import type {
   BookingConfirmation,
   LoadedStore,
+  OnboardingLeadConfirmation,
   SalesAgentResult,
   StoreConfig,
   ToolCallTrace,
@@ -622,6 +630,61 @@ export const RADDAK_SALES_TOOL_DECLARATIONS: FunctionDeclaration[] = [
       required: ["reason", "customerSummary"],
     },
   },
+  {
+    name: "capture_clinic_onboarding_lead",
+    description:
+      "Submit a clinic's onboarding details collected directly inside chat to prepare their free 24-hour live Raddak trial. Call ONLY after collecting at least clinicName, city, contactName, and either 1+ services with prices OR confirmation that they will send/sent their price list as an image/PDF.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        clinicName: { type: Type.STRING, description: "Arabic or English clinic name." },
+        city: { type: Type.STRING, description: "City in Saudi Arabia (e.g., الرياض، جدة)." },
+        branches: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: "Optional list of branch names.",
+        },
+        workingHours: {
+          type: Type.STRING,
+          description: "Working hours text (e.g., 'السبت - الخميس 10 ص - 10 م').",
+        },
+        hasTabbyTamara: {
+          type: Type.BOOLEAN,
+          description: "True if the clinic offers Tabby/Tamara installments.",
+        },
+        priceListViaAttachment: {
+          type: Type.BOOLEAN,
+          description:
+            "True if the clinic sent or will send its price list as PDF/images instead of typing prices.",
+        },
+        services: {
+          type: Type.ARRAY,
+          description: "Clinic services with prices collected from the user.",
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              name: { type: Type.STRING },
+              price: { type: Type.NUMBER },
+              priceType: { type: Type.STRING, description: "'fixed' or 'from'" },
+              offerNote: { type: Type.STRING },
+            },
+            required: ["name", "price"],
+          },
+        },
+        contactName: {
+          type: Type.STRING,
+          description: "Name of the clinic owner/manager in chat.",
+        },
+        contactRole: {
+          type: Type.STRING,
+          description: "Role/title (e.g., 'مدير العيادة' or 'مالك العيادة').",
+        },
+        contactPhone: { type: Type.STRING, description: "Optional phone number for trial delivery." },
+        contactEmail: { type: Type.STRING, description: "Optional reception email." },
+      },
+      required: ["clinicName", "city", "contactName"],
+    },
+  },
 ];
 
 export function getToolDeclarationsForStore(store: LoadedStore): FunctionDeclaration[] {
@@ -744,7 +807,17 @@ export function buildRaddakSalesSystemPrompt(store: LoadedStore): string {
 قواعد صارمة (صفر هلوسة):
 1. لا تخترع أي مزايا غير مذكورة أعلاه (مثل ربط مباشر بأنظمة طبية EMR/HIS، تطبيق جوال خاص، روبوت مكالمات صوتية، خصومات إضافية، أو عقود سنوية خاصة).
 2. عند السؤال عن الباقة أو السعر أو التجربة يمكنك استدعاء search_products أو get_store_policy للتأكيد والتزم حرفياً بالحقائق المعتمدة أعلاه.
-3. وجّه المهتم لتعبئة استمارة التجربة المجانية عبر https://raddak.app/onboard عندما يكون جاهزاً للبدء.
+3. تجهيز النسخة التجريبية المجانية (مساران احترافيان — خيّر العميل بأريحية):
+   - عندما يبدي العميل اهتماماً بالتجربة المجانية، أخبره بأسلوب لطيف أنه يقدر يختار الأسهل له:
+     • إما تعبئة الاستمارة السريعة خلال دقيقتين عبر الرابط https://raddak.app/onboard (في سطر مستقل)
+     • أو يرسل لك هنا في المحادثة مباشرة 4 تفاصيل بسيطة وأنت ترفع الطلب له فوراً!
+   - إذا فضّل العميل إرسال البيانات هنا في الشات (أو قال ما يبغى يعبي استمارة)، اجمعها منه بلطف خطوة بخطوة (سؤال واحد قصير في كل رسالة):
+     1. اسم العيادة والمدينة (والفروع إن وجدت)
+     2. أوقات الدوام
+     3. أهم 3–5 خدمات مع أسعارها (أو يرسل صورة / PDF لقائمة الأسعار هنا في الواتساب)
+     4. الاسم الكريم وصفته في العيادة
+   - بمجرد توفر اسم العيادة والمدينة واسم المسؤول وإما خدمة واحدة بسعرها على الأقل أو تأكيد إرسال قائمة الأسعار كمرفق، استدعِ أداة *capture_clinic_onboarding_lead* فوراً!
+   - بعد نجاح الأداة، بارك له برقم الطلب الرسمي (*#RDK-XXXX*) وأكد له أن فريق رَدّك استلم البيانات وسيجهز له رابط النسخة التجريبية الحية خلال *24 ساعة*.
 4. يجب استدعاء أداة *escalate_to_human* فوراً في الحالات التالية:
    - طلب مكالمة هاتفية أو اجتماع.
    - الاستفسار عن تسعير مخصص لعيادة متعددة الفروع (أكثر من فرع).
@@ -882,6 +955,90 @@ function executeStoreTool(
         }),
         isEscalation: true,
       };
+    case "capture_clinic_onboarding_lead": {
+      if (!isRaddakSalesStore(store.config)) {
+        return { result: { error: `Unknown tool: ${name}` }, isEscalation: false };
+      }
+      const rawServices = Array.isArray(args.services) ? args.services : [];
+      const validServices = rawServices
+        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
+        .map((s) => ({
+          name: typeof s.name === "string" ? s.name.trim() : "",
+          price: typeof s.price === "number" ? s.price : Number(s.price),
+          priceType: (s.priceType === "from" ? "from" : "fixed") as "fixed" | "from",
+          offerNote:
+            typeof s.offerNote === "string" && s.offerNote.trim() ? s.offerNote.trim() : undefined,
+        }))
+        .filter((s) => s.name.length > 0 && Number.isFinite(s.price) && s.price >= 0);
+
+      const branches = Array.isArray(args.branches)
+        ? args.branches
+            .filter((b): b is string => typeof b === "string" && b.trim().length > 0)
+            .map((b) => b.trim())
+        : [];
+      const hasTabbyTamara = args.hasTabbyTamara === true;
+      const pricingMode =
+        validServices.length > 0 ? "manual" : "whatsapp_attachment";
+
+      const submission: ClinicOnboardingSubmission = {
+        clinicName: typeof args.clinicName === "string" ? args.clinicName.trim() : "",
+        city: typeof args.city === "string" ? args.city.trim() : "",
+        branches,
+        workingHours:
+          typeof args.workingHours === "string" && args.workingHours.trim()
+            ? args.workingHours.trim()
+            : "من السبت إلى الخميس، 10 صباحاً - 10 مساءً",
+        closedWeekdays: [5],
+        installments: { tabby: hasTabbyTamara, tamara: hasTabbyTamara },
+        cancellationPolicy:
+          "يمكن إلغاء أو تعديل الموعد بالتنسيق مع الاستقبال قبل الموعد بوقت كافٍ.",
+        receptionEmail:
+          typeof args.contactEmail === "string" ? args.contactEmail.trim() : "",
+        receptionPhone:
+          typeof args.contactPhone === "string" ? args.contactPhone.trim() : "",
+        whatsappMode: "coexistence",
+        pricingMode,
+        services: validServices,
+        approvedByClinic: true,
+        approverName:
+          typeof args.contactName === "string" && args.contactName.trim()
+            ? args.contactName.trim()
+            : "مسؤول العيادة",
+        approverRole:
+          typeof args.contactRole === "string" && args.contactRole.trim()
+            ? args.contactRole.trim()
+            : "إدارة العيادة",
+        approvedAt: formatRiyadhTimestamp(now),
+      };
+
+      try {
+        const files = buildClinicFilesFromOnboarding(submission, now);
+        const finalSubmission: ClinicOnboardingSubmission = {
+          ...submission,
+          slug: files.slug,
+        };
+        const referenceId = generateOnboardingReferenceId();
+        return {
+          result: {
+            ok: true,
+            referenceId,
+            slug: files.slug,
+            clinicName: finalSubmission.clinicName,
+            servicesCaptured: validServices.length,
+            pricingMode: finalSubmission.pricingMode,
+            submission: finalSubmission,
+          },
+          isEscalation: false,
+        };
+      } catch (err) {
+        const issues =
+          err instanceof ClinicOnboardingError ? err.issues : ["invalid_onboarding_fields"];
+        return {
+          result: { ok: false, issues },
+          isEscalation: false,
+        };
+      }
+    }
     default:
       return {
         result: { error: `Unknown tool: ${name}` },
@@ -1178,6 +1335,7 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
   const toolCalls: ToolCallTrace[] = [];
   let handedOff = false;
   let booking: BookingConfirmation | undefined;
+  let onboardingLead: OnboardingLeadConfirmation | undefined;
   let finalReply = "";
   let modelUsed = getConfiguredModelChain()[0] || DEFAULT_PRIMARY_MODEL;
 
@@ -1244,17 +1402,30 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
           };
         }
 
+        if (toolName === "capture_clinic_onboarding_lead" && result.ok === true) {
+          onboardingLead = {
+            referenceId: String(result.referenceId),
+            slug: String(result.slug),
+            clinicName: String(result.clinicName),
+          };
+        }
+
         toolCalls.push({
           name: toolName,
           args: toolArgs,
           result,
         });
 
+        const modelResponsePayload =
+          toolName === "capture_clinic_onboarding_lead" && "submission" in result
+            ? Object.fromEntries(Object.entries(result).filter(([k]) => k !== "submission"))
+            : result;
+
         functionResponseParts.push({
           functionResponse: {
             ...(call.id ? { id: call.id } : {}),
             name: toolName,
-            response: decodeUrlsForModelPrompt(result),
+            response: decodeUrlsForModelPrompt(modelResponsePayload),
           },
         });
       }
@@ -1283,6 +1454,7 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
       toolCalls,
       handedOff,
       ...(booking ? { booking } : {}),
+      ...(onboardingLead ? { onboardingLead } : {}),
       modelUsed: deadlineHit ? "deadline-exceeded" : "fallback-error",
       debugError,
     };
@@ -1325,6 +1497,7 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
     toolCalls,
     handedOff,
     ...(booking ? { booking } : {}),
+    ...(onboardingLead ? { onboardingLead } : {}),
     modelUsed,
   };
 }

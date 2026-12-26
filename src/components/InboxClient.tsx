@@ -3,6 +3,19 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import BrandMark from "@/components/landing/BrandMark";
 import type { InboxConversation, InboxMessage, InboxStorageMode, PausedReason } from "@/lib/inbox-store";
+import type { StoredOnboardingRecord } from "@/lib/onboarding-pipeline";
+
+function downloadJsonFile(filename: string, data: unknown): void {
+  const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 interface ReadinessState {
   gemini: boolean;
@@ -200,6 +213,10 @@ export default function InboxClient({
   const [isIosDevice, setIsIosDevice] = useState(false);
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
   const [osNotifyPerm, setOsNotifyPerm] = useState<NotificationPermission | "unsupported">("unsupported");
+  const [onboardRecords, setOnboardRecords] = useState<StoredOnboardingRecord[]>([]);
+  const [onboardModalOpen, setOnboardModalOpen] = useState(false);
+  const [onboardLoading, setOnboardLoading] = useState(false);
+  const [copiedOnboardRef, setCopiedOnboardRef] = useState<string | null>(null);
   const bannerInitializedRef = useRef(false);
   const pendingDeepLinkPhoneRef = useRef<string | null>(null);
   const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
@@ -438,6 +455,25 @@ export default function InboxClient({
     }
   }, []);
 
+  const fetchOnboardingRecords = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setOnboardLoading(true);
+    try {
+      const res = await fetch("/api/inbox/onboarding", { cache: "no-store" });
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && Array.isArray(data.records)) {
+        setOnboardRecords(data.records as StoredOnboardingRecord[]);
+      }
+    } catch {
+      // keep existing records on transient poll error
+    } finally {
+      if (!opts?.silent) setOnboardLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     try {
       window.scrollTo(0, 0);
@@ -452,6 +488,9 @@ export default function InboxClient({
     }
     try {
       const params = new URLSearchParams(window.location.search);
+      if (params.get("tab") === "onboard") {
+        setOnboardModalOpen(true);
+      }
       const phoneParam = params.get("phone")?.trim();
       if (phoneParam) {
         pendingDeepLinkPhoneRef.current = phoneParam;
@@ -527,6 +566,7 @@ export default function InboxClient({
   useEffect(() => {
     if (!authenticated) return;
     void fetchConversations();
+    void fetchOnboardingRecords({ silent: true });
 
     const poll = () => {
       if (document.visibilityState !== "visible") return;
@@ -546,7 +586,35 @@ export default function InboxClient({
       window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [authenticated, fetchConversations, fetchThread]);
+  }, [authenticated, fetchConversations, fetchThread, fetchOnboardingRecords]);
+
+  async function handleDeleteOnboardingRecord(referenceId: string) {
+    try {
+      const res = await fetch(
+        `/api/inbox/onboarding?ref=${encodeURIComponent(referenceId)}`,
+        { method: "DELETE" }
+      );
+      if (res.status === 401) {
+        setAuthenticated(false);
+        return;
+      }
+      if (res.ok) {
+        setOnboardRecords((prev) => prev.filter((r) => r.referenceId !== referenceId));
+      }
+    } catch {
+      setActionError("تعذر حذف طلب التفعيل.");
+    }
+  }
+
+  async function handleCopyAgentPrompt(record: StoredOnboardingRecord) {
+    try {
+      await navigator.clipboard.writeText(record.agentPrompt);
+      setCopiedOnboardRef(record.referenceId);
+      window.setTimeout(() => setCopiedOnboardRef(null), 2000);
+    } catch {
+      setCopiedOnboardRef(null);
+    }
+  }
 
   useEffect(() => {
     setConfirmDeleteOpen(false);
@@ -1110,6 +1178,21 @@ export default function InboxClient({
               }`}
             >
               {soundEnabled ? "🔔 الصوت" : "🔕 صامت"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOnboardModalOpen(true);
+                void fetchOnboardingRecords();
+              }}
+              className="rounded-lg border border-[#C9A44C]/60 bg-[#063B2C] hover:bg-[#084d3a] px-2.5 py-1.5 text-[11px] font-semibold text-[#E5CC8C] transition cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
+            >
+              <span>📋 طلبات التفعيل</span>
+              {onboardRecords.length > 0 && (
+                <span className="rounded-full bg-[#C9A44C] text-[#04251C] px-1.5 text-[10px] font-bold">
+                  {onboardRecords.length}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -1711,6 +1794,150 @@ export default function InboxClient({
             >
               تمام، فهمت
             </button>
+          </div>
+        </div>
+      )}
+
+      {onboardModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="طلبات تفعيل العيادات"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-5"
+          onClick={() => setOnboardModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[88dvh] flex flex-col rounded-2xl border border-[#C9A44C]/50 bg-[#F6F8F7] text-[#04251C] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 bg-[#04251C] text-white px-4 sm:px-5 py-3.5 border-b border-[#C9A44C]/40 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-[#E5CC8C]">
+                  📋 طلبات تفعيل العيادات ({onboardRecords.length})
+                </h2>
+                <p className="text-[11px] text-white/70">
+                  واردة من استمارة الموقع (/onboard) أو محادثات واتساب الذكية
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void fetchOnboardingRecords()}
+                  aria-label="تحديث الطلبات"
+                  className="rounded-lg border border-white/15 bg-white/10 hover:bg-white/20 px-2 py-1 text-xs cursor-pointer"
+                >
+                  ↻
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOnboardModalOpen(false)}
+                  aria-label="إغلاق"
+                  className="rounded-lg border border-white/15 bg-white/10 hover:bg-white/20 px-2.5 py-1 text-xs cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 space-y-3">
+              {onboardLoading && onboardRecords.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[#4D615A]">جاري تحميل الطلبات...</div>
+              ) : onboardRecords.length === 0 ? (
+                <div className="py-10 text-center space-y-2">
+                  <p className="text-sm font-bold text-[#04251C]">لا توجد طلبات تفعيل بعد</p>
+                  <p className="text-xs text-[#4D615A] leading-relaxed">
+                    فور اعتماد أي عيادة لبياناتها عبر /onboard أو عبر محادثة واتساب الذكية سيظهر الطلب هنا مع ملف intake.json جاهزاً للتحميل.
+                  </p>
+                </div>
+              ) : (
+                onboardRecords.map((record) => (
+                  <article
+                    key={record.referenceId}
+                    className="rounded-xl border border-[#E3EAE7] bg-white p-4 shadow-2xs space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2 flex-wrap">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-sm font-bold text-[#04251C]">{record.clinicName}</h3>
+                          <span
+                            dir="ltr"
+                            className="rounded-full border border-[#C9A44C]/60 bg-[#FFFBF0] px-2 py-0.5 text-[10px] font-mono font-bold text-[#664C09]"
+                          >
+                            #{record.referenceId}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              record.source === "whatsapp_ai"
+                                ? "bg-emerald-50 text-[#063B2C] border border-emerald-200"
+                                : "bg-slate-100 text-slate-700 border border-slate-200"
+                            }`}
+                          >
+                            {record.source === "whatsapp_ai" ? "🤖 واتساب AI" : "🌐 الموقع (/onboard)"}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-[#4D615A]">
+                          {record.city} • {record.servicesCount > 0 ? `${record.servicesCount} خدمة` : "قائمة أسعار مرفقة"} •{" "}
+                          <span dir="ltr" className="font-mono">{record.slug}</span>
+                        </p>
+                      </div>
+                      <span className="text-[10px] text-[#4D615A] whitespace-nowrap">
+                        {formatListTimestamp(record.createdAt)}
+                      </span>
+                    </div>
+
+                    <div className="grid gap-1.5 sm:grid-cols-2 text-xs text-[#4D615A] bg-[#F6F8F7] rounded-lg p-2.5">
+                      <div>
+                        <span className="font-semibold text-[#04251C]">المعتمد:</span> {record.approverName} ({record.approverRole})
+                      </div>
+                      <div>
+                        <span className="font-semibold text-[#04251C]">الجوال:</span>{" "}
+                        <span dir="ltr" className="font-mono">{record.receptionPhone || record.whatsappPhone || "—"}</span>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <span className="font-semibold text-[#04251C]">الدوام:</span> {record.workingHours}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => downloadJsonFile(`${record.slug}-intake.json`, record.intakeFile)}
+                        className="rounded-lg bg-[#063B2C] hover:bg-[#04251C] text-white px-3 py-1.5 text-xs font-bold transition cursor-pointer"
+                      >
+                        ⬇️ تحميل intake.json
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyAgentPrompt(record)}
+                        className="rounded-lg border border-[#063B2C]/25 bg-[#F6F8F7] hover:bg-[#E6F4EE] text-[#063B2C] px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
+                      >
+                        {copiedOnboardRef === record.referenceId ? "تم النسخ ✓" : "📋 نسخ برومبت التجهيز"}
+                      </button>
+                      {record.whatsappPhone && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOnboardModalOpen(false);
+                            openConversation(record.whatsappPhone!);
+                          }}
+                          className="rounded-lg border border-[#C9A44C]/60 bg-[#FFFBF0] hover:bg-[#FFF3D1] text-[#04251C] px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
+                        >
+                          💬 فتح الشات
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteOnboardingRecord(record.referenceId)}
+                        aria-label="حذف الطلب"
+                        className="ms-auto rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer"
+                      >
+                        🗑️
+                      </button>
+                    </div>
+                  </article>
+                ))
+              )}
+            </div>
           </div>
         </div>
       )}

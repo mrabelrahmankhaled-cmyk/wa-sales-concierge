@@ -57,6 +57,12 @@ import {
 import { POST as replyPOST } from "../src/app/api/inbox/conversations/[phone]/reply/route";
 import { POST as reactPOST } from "../src/app/api/inbox/conversations/[phone]/react/route";
 import { POST as notifyTestPOST } from "../src/app/api/inbox/notifications/test/route";
+import {
+  DELETE as inboxOnboardingDELETE,
+  GET as inboxOnboardingGET,
+} from "../src/app/api/inbox/onboarding/route";
+import { POST as onboardPOST } from "../src/app/api/onboard/route";
+import { resetOnboardingMemoryStore } from "../src/lib/onboarding-pipeline";
 
 const ENV_KEYS = [
   "NODE_ENV",
@@ -1609,5 +1615,279 @@ describe("17. Technical SEO: robots.ts, sitemap.ts, icon.tsx & opengraph-image.t
     await assertValidPngResponse(icon(), "icon.tsx");
     await assertValidPngResponse(appleIcon(), "apple-icon.tsx");
     await assertValidPngResponse(opengraphImage(), "opengraph-image.tsx");
+  });
+});
+
+describe("18. VIP Clinic Onboarding Pipeline (/api/onboard, WhatsApp AI Tool, Media Forwarding & /api/inbox/onboarding)", () => {
+  const env = process.env as Record<string, string | undefined>;
+  let savedEnv: Record<string, string | undefined> = {};
+  const TEST_PASSWORD = "RaddakOnboardTest!2026";
+  const PHONE_ID = "555111222333";
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, env[k]]));
+    for (const k of ENV_KEYS) if (k !== "NODE_ENV") delete env[k];
+    env.WHATSAPP_PHONE_NUMBER_ID = PHONE_ID;
+    env.WHATSAPP_ACCESS_TOKEN = "meta-test-token";
+    env.WHATSAPP_VERIFY_TOKEN = "raddak_webhook_2026";
+    env.GEMINI_API_KEY = "AIza-fake-key";
+    env.INBOX_PASSWORD = TEST_PASSWORD;
+    env.TELEGRAM_BOT_TOKEN = "999888777:TEST_TOKEN_FAKE_FOR_UNIT_TESTS";
+    env.TELEGRAM_CHAT_ID = "123456789";
+    env.TELEGRAM_NOTIFY_MODE = "all";
+    env.NEXT_PUBLIC_APP_URL = "https://raddak.app";
+    resetWebhookDeduplication();
+    resetOnboardingMemoryStore();
+    clearSessionHistory();
+    resetModelCooldowns();
+    setWebhookTestDependencies(undefined);
+  });
+
+  afterEach(async () => {
+    await flushBackgroundTasks();
+    setWebhookTestDependencies(undefined);
+    resetOnboardingMemoryStore();
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+  });
+
+  it("validates POST /api/onboard, delivers intake JSON via Telegram sendDocument, and protects /api/inbox/onboarding", async () => {
+    const sentDocs: Array<{ url: string; filename: string; caption: string }> = [];
+    setWebhookTestDependencies({
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        if (url.includes("/sendDocument")) {
+          const form = init?.body as FormData;
+          const doc = form.get("document") as File;
+          sentDocs.push({
+            url,
+            filename: doc?.name ?? "",
+            caption: String(form.get("caption") ?? ""),
+          });
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    });
+
+    // Reject unauthenticated inbox onboarding access
+    assert.equal(
+      (await inboxOnboardingGET(new NextRequest("http://localhost/api/inbox/onboarding"))).status,
+      401
+    );
+
+    // Reject invalid submission (missing clinicName & approval)
+    const badRes = await onboardPOST(
+      new NextRequest("http://localhost/api/onboard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ submission: { clinicName: "", city: "الرياض" } }),
+      })
+    );
+    assert.equal(badRes.status, 400);
+
+    // Accept valid submission
+    const goodRes = await onboardPOST(
+      new NextRequest("http://localhost/api/onboard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          submission: {
+            clinicName: "عيادة النخبة للأسنان",
+            city: "الرياض",
+            branches: ["فرع الملقا"],
+            workingHours: "من السبت إلى الخميس 10 ص - 10 م",
+            closedWeekdays: [5],
+            installments: { tabby: true, tamara: false },
+            cancellationPolicy: "يمكن التعديل قبل 24 ساعة مجاناً.",
+            receptionEmail: "reception@nukhba.sa",
+            receptionPhone: "0551234567",
+            whatsappMode: "coexistence",
+            pricingMode: "manual",
+            services: [{ name: "تبييض الأسنان", price: 650, priceType: "fixed" }],
+            approvedByClinic: true,
+            approverName: "د. عبدالله",
+            approverRole: "مدير العيادة",
+            approvedAt: "2026-12-26 23:15 (Asia/Riyadh)",
+          },
+        }),
+      })
+    );
+    assert.equal(goodRes.status, 200);
+    const body = (await goodRes.json()) as {
+      ok: boolean;
+      referenceId: string;
+      slug: string;
+      telegramSent: boolean;
+    };
+    assert.equal(body.ok, true);
+    assert.match(body.referenceId, /^RDK-[A-Z0-9]{4}$/);
+    assert.equal(body.telegramSent, true);
+    assert.equal(sentDocs.length, 1);
+    assert.ok(sentDocs[0].filename.endsWith("-intake.json"));
+    assert.ok(sentDocs[0].caption.includes(body.referenceId));
+    assert.ok(sentDocs[0].caption.includes("عيادة النخبة للأسنان"));
+
+    // Authenticated GET lists the record, DELETE removes it
+    const cookie = `${INBOX_COOKIE_NAME}=${createInboxSessionToken()}`;
+    const listRes = await inboxOnboardingGET(
+      new NextRequest("http://localhost/api/inbox/onboarding", { headers: { Cookie: cookie } })
+    );
+    assert.equal(listRes.status, 200);
+    const listJson = (await listRes.json()) as { records: Array<{ referenceId: string }> };
+    assert.equal(listJson.records.length, 1);
+    assert.equal(listJson.records[0].referenceId, body.referenceId);
+
+    const delRes = await inboxOnboardingDELETE(
+      new NextRequest(`http://localhost/api/inbox/onboarding?ref=${body.referenceId}`, {
+        method: "DELETE",
+        headers: { Cookie: cookie },
+      })
+    );
+    assert.equal(delRes.status, 200);
+  });
+
+  it("captures clinic onboarding leads conversationally via WhatsApp AI tool and sends intake.json to Telegram", async () => {
+    const sentDocs: Array<{ filename: string; caption: string }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("/sendDocument")) {
+        const form = init?.body as FormData;
+        const doc = form.get("document") as File;
+        sentDocs.push({
+          filename: doc?.name ?? "",
+          caption: String(form.get("caption") ?? ""),
+        });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.startsWith("https://api.telegram.org/")) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ messages: [{ id: "wamid.OUT_ONB" }] }), { status: 200 });
+    };
+
+    let turn = 0;
+    const mockAiClient: GenAIClientLike = {
+      models: {
+        async generateContent() {
+          turn += 1;
+          if (turn === 1) {
+            return {
+              functionCalls: [
+                {
+                  id: "onb_1",
+                  name: "capture_clinic_onboarding_lead",
+                  args: {
+                    clinicName: "مجمع السمو الطبي",
+                    city: "جدة",
+                    workingHours: "10 ص - 10 م",
+                    services: [{ name: "كشف جلدية", price: 150, priceType: "fixed" }],
+                    contactName: "أحمد العتيبي",
+                    contactRole: "المدير التنفيذي",
+                  },
+                },
+              ],
+            };
+          }
+          return { text: "تم تسجيل بيانات مجمع السمو الطبي بنجاح!" };
+        },
+      },
+    };
+
+    const res = await handleWhatsAppWebhookPost(
+      createMetaTextPayload({
+        phoneNumberId: PHONE_ID,
+        from: "966558887777",
+        id: "wamid.AI_ONB_1",
+        body: "اسمي أحمد العتيبي مدير مجمع السمو الطبي في جدة، كشف جلدية 150 ريال",
+        name: "أحمد العتيبي",
+      }),
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+
+    assert.equal(res.replies.length, 1);
+    assert.equal(sentDocs.length, 1);
+    assert.ok(sentDocs[0].filename.endsWith("-intake.json"));
+    assert.ok(sentDocs[0].caption.includes("مجمع السمو الطبي"));
+    assert.ok(sentDocs[0].caption.includes("محادثة واتساب الذكية"));
+  });
+
+  it("forwards inbound WhatsApp PDF price lists to Telegram sendDocument", async () => {
+    const sentDocs: Array<{ filename: string; mime: string; size: number }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url === "https://graph.facebook.com/v21.0/MEDIA_PDF_1") {
+        return new Response(
+          JSON.stringify({
+            url: "https://lookaside.fbsbx.com/mock/prices.pdf",
+            mime_type: "application/pdf",
+            file_size: 1024,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === "https://lookaside.fbsbx.com/mock/prices.pdf") {
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]), {
+          status: 200,
+          headers: { "Content-Type": "application/pdf" },
+        });
+      }
+      if (url.includes("/sendDocument")) {
+        const form = init?.body as FormData;
+        const doc = form.get("document") as File;
+        sentDocs.push({
+          filename: doc?.name ?? "",
+          mime: doc?.type ?? "",
+          size: doc?.size ?? 0,
+        });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ messages: [{ id: "wamid.OUT_PDF" }] }), { status: 200 });
+    };
+
+    const res = await handleWhatsAppWebhookPost(
+      {
+        object: "whatsapp_business_account",
+        entry: [
+          {
+            id: "WABA_1",
+            changes: [
+              {
+                field: "messages",
+                value: {
+                  messaging_product: "whatsapp",
+                  metadata: { phone_number_id: PHONE_ID },
+                  contacts: [{ wa_id: "966554443333", profile: { name: "عيادة الأمل" } }],
+                  messages: [
+                    {
+                      from: "966554443333",
+                      id: "wamid.DOC_1",
+                      timestamp: "1760000000",
+                      type: "document",
+                      document: {
+                        id: "MEDIA_PDF_1",
+                        filename: "prices-2026.pdf",
+                        mime_type: "application/pdf",
+                        caption: "قائمة أسعار العيادة",
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      { fetchImpl: mockFetch }
+    );
+
+    assert.equal(res.replies.length, 1);
+    assert.ok(res.replies[0].reply.includes("استلام المرفق"));
+    assert.equal(sentDocs.length, 1);
+    assert.equal(sentDocs[0].filename, "prices-2026.pdf");
+    assert.equal(sentDocs[0].mime, "application/pdf");
+    assert.equal(sentDocs[0].size, 5);
   });
 });

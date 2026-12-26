@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import ClinicOnboardingForm from "@/components/ClinicOnboardingForm";
+import { plexArabic } from "@/components/landing/fonts";
 
 const TITLE = "استمارة تفعيل العيادة والتجربة المجانية | رَدّك";
 const DESCRIPTION =
@@ -40,12 +41,16 @@ export default async function OnboardPage({
   const params = await searchParams;
   const devMode = params.dev === "1";
   return (
-    <ClinicOnboardingForm
-      devMode={devMode}
-      whatsappNumber={
-        // NEXT_PUBLIC_RAHB_ONBOARD_WHATSAPP: silent fallback for deployments set up before the rebrand.
-        process.env.NEXT_PUBLIC_RADDAK_ONBOARD_WHATSAPP || process.env.NEXT_PUBLIC_RAHB_ONBOARD_WHATSAPP || ""
-      }
-    />
+    <div dir="rtl" className={plexArabic.className}>
+      <ClinicOnboardingForm
+        devMode={devMode}
+        whatsappNumber={
+          // NEXT_PUBLIC_RAHB_ONBOARD_WHATSAPP: silent fallback for deployments set up before the rebrand.
+          process.env.NEXT_PUBLIC_RADDAK_ONBOARD_WHATSAPP ||
+          process.env.NEXT_PUBLIC_RAHB_ONBOARD_WHATSAPP ||
+          "966594149566"
+        }
+      />
+    </div>
   );
 }

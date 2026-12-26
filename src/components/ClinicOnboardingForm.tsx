@@ -1,11 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
+import BrandMark from "@/components/landing/BrandMark";
 import {
   buildClinicFilesFromOnboarding,
   buildIntakeFile,
   buildOnboardingSummaryText,
-  buildOnboardingWhatsAppPayload,
   buildOnboardingWhatsAppUrl,
   ClinicOnboardingError,
   formatOnboardingAgentPrompt,
@@ -66,12 +67,12 @@ function describeIssue(issue: string): string {
 }
 
 const inputCls =
-  "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20";
-const labelCls = "block text-sm font-semibold text-slate-700 mb-1.5";
-const hintCls = "mt-1 text-xs text-slate-500 leading-relaxed";
-const cardCls = "rounded-2xl border border-slate-200/80 bg-white p-5 sm:p-6 shadow-sm space-y-4";
+  "w-full rounded-xl border border-[#E3EAE7] bg-white px-3.5 py-2.5 text-sm text-[#04251C] placeholder:text-[#4D615A]/55 focus:border-[#063B2C] focus:outline-none focus:ring-2 focus:ring-[#063B2C]/15 transition";
+const labelCls = "block text-sm font-semibold text-[#04251C] mb-1.5";
+const hintCls = "mt-1 text-xs text-[#4D615A] leading-relaxed";
+const cardCls = "rounded-2xl border border-[#E3EAE7] bg-white p-5 sm:p-7 shadow-xs space-y-5";
 const btnSecondary =
-  "inline-flex items-center justify-center gap-2 rounded-xl border border-teal-600/30 bg-teal-50 px-4 py-2.5 text-sm font-semibold text-teal-800 hover:bg-teal-100 transition cursor-pointer";
+  "inline-flex items-center justify-center gap-2 rounded-xl border border-[#063B2C]/25 bg-[#F6F8F7] px-4 py-2.5 text-sm font-semibold text-[#063B2C] hover:bg-[#E6F4EE] transition cursor-pointer";
 
 let rowSeq = 1;
 const newRow = (): ServiceRow => ({
@@ -99,13 +100,13 @@ function downloadJson(filename: string, data: unknown) {
 
 function SectionTitle({ n, title, sub }: { n: number; title: string; sub?: string }) {
   return (
-    <div className="flex items-start gap-3">
-      <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-teal-600 text-sm font-bold text-white">
+    <div className="flex items-start gap-3 pb-1 border-b border-[#E3EAE7]/70">
+      <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#063B2C] text-xs font-bold text-[#E5CC8C]">
         {n}
       </span>
-      <div>
-        <h2 className="text-base sm:text-lg font-bold text-slate-900">{title}</h2>
-        {sub && <p className="text-xs sm:text-sm text-slate-500 mt-0.5">{sub}</p>}
+      <div className="pb-2">
+        <h2 className="text-base sm:text-lg font-bold text-[#04251C]">{title}</h2>
+        {sub && <p className="text-xs sm:text-sm text-[#4D615A] mt-0.5 leading-relaxed">{sub}</p>}
       </div>
     </div>
   );
@@ -135,11 +136,13 @@ export default function ClinicOnboardingForm({ devMode, whatsappNumber }: Props)
   const [approverRole, setApproverRole] = useState("");
   const [approved, setApproved] = useState(false);
 
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [issues, setIssues] = useState<string[]>([]);
   const [result, setResult] = useState<{
+    referenceId: string;
     submission: ClinicOnboardingSubmission;
     files: ClinicOnboardingFiles;
-    whatsapp: { text: string; truncated: boolean };
   } | null>(null);
   const [copied, setCopied] = useState<string>("");
 
@@ -170,7 +173,10 @@ export default function ClinicOnboardingForm({ devMode, whatsappNumber }: Props)
       .filter((r) => r.name.trim() || r.price.trim())
       .map((r) => ({
         name: r.name.trim(),
-        price: r.price.trim() === "" ? Number.NaN : Number(r.price.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))),
+        price:
+          r.price.trim() === ""
+            ? Number.NaN
+            : Number(r.price.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))),
         priceType: r.priceType,
         duration: r.duration.trim() || undefined,
         offerNote: r.offerNote.trim() || undefined,
@@ -183,19 +189,59 @@ export default function ClinicOnboardingForm({ devMode, whatsappNumber }: Props)
     approvedAt: formatRiyadhTimestamp(new Date()),
   });
 
-  const onSubmit = (e: React.FormEvent) => {
+  const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitError(null);
     const submission = buildSubmission();
+
+    let files: ClinicOnboardingFiles;
     try {
-      const files = buildClinicFilesFromOnboarding(submission);
-      const finalSubmission = { ...submission, slug: files.slug };
-      setIssues([]);
-      setResult({ submission: finalSubmission, files, whatsapp: buildOnboardingWhatsAppPayload(finalSubmission) });
-      setTimeout(() => document.getElementById("onboard-result")?.scrollIntoView({ behavior: "smooth" }), 50);
+      files = buildClinicFilesFromOnboarding(submission);
     } catch (err) {
       setResult(null);
       setIssues(err instanceof ClinicOnboardingError ? err.issues : [String(err)]);
       setTimeout(() => document.getElementById("onboard-issues")?.scrollIntoView({ behavior: "smooth" }), 50);
+      return;
+    }
+
+    const finalSubmission = { ...submission, slug: files.slug };
+    setIssues([]);
+    setSubmitting(true);
+
+    try {
+      const res = await fetch("/api/onboard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ submission: finalSubmission }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        referenceId?: string;
+        error?: string;
+        issues?: string[];
+      } | null;
+
+      if (!res.ok || !data?.ok || !data.referenceId) {
+        if (Array.isArray(data?.issues) && data.issues.length > 0) {
+          setIssues(data.issues);
+          setTimeout(() => document.getElementById("onboard-issues")?.scrollIntoView({ behavior: "smooth" }), 50);
+        } else {
+          setSubmitError(data?.error || "تعذر إرسال الاستمارة حالياً. يرجى المحاولة مرة أخرى.");
+        }
+        return;
+      }
+
+      setResult({
+        referenceId: data.referenceId,
+        submission: finalSubmission,
+        files,
+      });
+      setTimeout(() => document.getElementById("onboard-result")?.scrollIntoView({ behavior: "smooth" }), 50);
+    } catch {
+      setSubmitError("حدث خطأ في الاتصال بالشبكة. تأكد من الاتصال وحاول مرة أخرى.");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -210,344 +256,654 @@ export default function ClinicOnboardingForm({ devMode, whatsappNumber }: Props)
   };
 
   const intakeFilename = result ? `${result.files.slug}-intake.json` : "";
+  const followUpWhatsAppMessage = result
+    ? result.submission.pricingMode === "whatsapp_attachment"
+      ? `مرحباً فريق رَدّك 🌿 تم اعتماد استمارة (${result.submission.clinicName}) برقم طلب #${result.referenceId}، ومرفق لكم قائمة الأسعار المعتمدة:`
+      : `مرحباً فريق رَدّك 🌿 تم إرسال بيانات (${result.submission.clinicName}) برقم طلب #${result.referenceId} بانتظار رابط النسخة التجريبية.`
+    : "";
 
   return (
-    <main className="min-h-screen bg-gradient-to-b from-teal-50 via-slate-50 to-white px-4 py-8 sm:py-12">
-      <div className="mx-auto max-w-3xl space-y-6">
-        <header className="text-center space-y-2">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-teal-600 text-2xl font-bold text-white shadow-md">
-            ر
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">استمارة تفعيل عيادة جديدة</h1>
-          <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-            رَدّك — موظفة الاستقبال والحجوزات الذكية على واتساب. عبّوا بيانات العيادة المعتمدة، وبنجهّز مساعدكم
-            خلال وقت قصير 🌿
+    <div className="min-h-screen bg-[#F6F8F7] text-[#04251C]">
+      {/* Luxury Emerald Header */}
+      <header className="border-b border-[#C9A44C]/40 bg-[#04251C] text-white">
+        <div className="mx-auto max-w-3xl px-4 sm:px-6 py-4 flex items-center justify-between gap-3">
+          <Link href="/" className="flex items-center gap-2.5 hover:opacity-90 transition-opacity">
+            <BrandMark size={36} />
+            <span className="text-lg font-bold">رَدّك</span>
+          </Link>
+          <Link
+            href="/"
+            className="rounded-lg border border-[#C9A44C]/50 bg-[#063B2C] px-3 py-1.5 text-xs font-medium text-[#E5CC8C] hover:bg-[#084d3a] transition-colors"
+          >
+            العودة للرئيسية
+          </Link>
+        </div>
+
+        <div className="mx-auto max-w-3xl px-4 sm:px-6 pb-9 pt-4 text-center space-y-3">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#C9A44C]/55 bg-[#063B2C] px-3.5 py-1 text-xs font-semibold text-[#E5CC8C]">
+            ✨ نسخة تجريبية مجانية حية خلال 24 ساعة قبل أي دفع
+          </span>
+          <h1 className="text-2xl sm:text-3xl font-bold leading-snug">
+            استمارة تفعيل عيادة جديدة
+          </h1>
+          <p className="mx-auto max-w-xl text-sm sm:text-[15px] text-white/80 leading-relaxed">
+            اعتمدوا بيانات عيادتكم خلال دقيقتين، وسيتولى فريق رَدّك تجهيز مساعدكم الذكي على واتساب بأسعاركم
+            وفروعكم الفعلية مباشرةً.
           </p>
-          <p className="text-xs text-slate-500">
-            🔒 الاستمارة تعمل بالكامل داخل متصفحكم — لا يتم حفظ أي بيانات على خوادمنا.
+          <p className="text-[11px] text-white/60">
+            🔒 بياناتكم مشفّرة ومخصصة لتجهيز مساعد عيادتكم فقط — ولا نطلب أي كلمات مرور أو بطاقات بنكية.
           </p>
-        </header>
+        </div>
+      </header>
 
-        <form onSubmit={onSubmit} className="space-y-6" noValidate>
-          {/* Section 1 */}
-          <section className={cardCls}>
-            <SectionTitle n={1} title="البيانات الأساسية" />
-            <div className="grid gap-4 sm:grid-cols-2">
+      <main className="mx-auto max-w-3xl px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+        {result ? (
+          <section
+            id="onboard-result"
+            className="rounded-2xl border-2 border-[#C9A44C]/70 bg-white p-6 sm:p-8 shadow-sm space-y-6"
+          >
+            <div className="text-center space-y-3">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#04251C] text-2xl text-[#E5CC8C] shadow-md">
+                ✓
+              </div>
+              <h2 className="text-xl sm:text-2xl font-bold text-[#04251C]">
+                تم اعتماد واستلام بيانات عيادتكم بنجاح!
+              </h2>
+              <div className="inline-flex items-center gap-2 rounded-full border border-[#C9A44C] bg-[#FFFBF0] px-4 py-1.5 text-sm font-bold text-[#04251C]">
+                <span>رقم الطلب:</span>
+                <span dir="ltr" className="font-mono text-[#063B2C]">
+                  #{result.referenceId}
+                </span>
+              </div>
+              <p className="mx-auto max-w-lg text-sm text-[#4D615A] leading-relaxed">
+                شكراً لكم — وصلت بيانات <strong className="text-[#04251C]">{result.submission.clinicName}</strong>{" "}
+                مباشرة إلى فريق التجهيز في رَدّك.
+                {result.submission.pricingMode === "whatsapp_attachment"
+                  ? " يتبقى فقط إرسال ملف قائمة الأسعار عبر واتساب لنُجهّز نسختكم التجريبية خلال 24 ساعة."
+                  : " يجري الآن تجهيز نسختكم التجريبية الحية بأسعاركم وفروعكم، وسيصلكم رابط التجربة على واتساب خلال 24 ساعة."}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-[#E3EAE7] bg-[#F6F8F7] p-4 grid gap-3 sm:grid-cols-2 text-sm">
               <div>
-                <label className={labelCls} htmlFor="clinicName">اسم العيادة *</label>
-                <input id="clinicName" className={inputCls} value={clinicName} onChange={(e) => setClinicName(e.target.value)} placeholder="مثال: عيادات النخبة للجلدية والتجميل" />
+                <span className="text-xs text-[#4D615A] block">العيادة والمدينة</span>
+                <strong className="text-[#04251C]">
+                  {result.submission.clinicName} — {result.submission.city}
+                </strong>
               </div>
               <div>
-                <label className={labelCls} htmlFor="city">المدينة *</label>
-                <input id="city" className={inputCls} value={city} onChange={(e) => setCity(e.target.value)} placeholder="مثال: الرياض" />
+                <span className="text-xs text-[#4D615A] block">الخدمات المعتمدة</span>
+                <strong className="text-[#04251C]">
+                  {result.submission.pricingMode === "whatsapp_attachment"
+                    ? "ستُرسل قائمة الأسعار عبر واتساب"
+                    : `${result.submission.services.length} خدمة`}
+                </strong>
+              </div>
+              <div>
+                <span className="text-xs text-[#4D615A] block">المعتمد</span>
+                <strong className="text-[#04251C]">
+                  {result.submission.approverName} ({result.submission.approverRole})
+                </strong>
+              </div>
+              <div>
+                <span className="text-xs text-[#4D615A] block">وقت الاعتماد</span>
+                <strong className="text-[#04251C]" dir="ltr">
+                  {result.submission.approvedAt}
+                </strong>
               </div>
             </div>
 
-            <div>
-              <span className={labelCls}>الفروع</span>
-              <div className="space-y-2">
-                {branches.map((b, i) => (
-                  <div key={i} className="flex gap-2">
-                    <input
-                      className={inputCls}
-                      value={b}
-                      onChange={(e) => setBranches((list) => list.map((x, j) => (j === i ? e.target.value : x)))}
-                      placeholder={`مثال: فرع ${i === 0 ? "حي الملقا" : "حي النرجس"}`}
-                      aria-label={`الفرع ${i + 1}`}
-                    />
-                    {branches.length > 1 && (
-                      <button type="button" className="shrink-0 rounded-xl border border-slate-200 px-3 text-slate-500 hover:bg-slate-50 cursor-pointer" onClick={() => setBranches((list) => list.filter((_, j) => j !== i))} aria-label="حذف الفرع">
-                        ✕
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-              <button type="button" className="mt-2 text-sm font-semibold text-teal-700 hover:text-teal-900 cursor-pointer" onClick={() => setBranches((list) => [...list, ""])}>
-                + إضافة فرع
-              </button>
-              <p className={hintCls}>إذا تُركت فارغة سنستخدم اسم المدينة كفرع واحد.</p>
+            <div className="flex flex-col sm:flex-row justify-center gap-3">
+              {result.submission.pricingMode === "whatsapp_attachment" ? (
+                <a
+                  href={buildOnboardingWhatsAppUrl(followUpWhatsAppMessage, whatsappNumber)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#063B2C] hover:bg-[#04251C] px-6 py-3.5 text-sm font-bold text-white shadow-sm transition"
+                >
+                  📎 إرسال ملف قائمة الأسعار الآن عبر واتساب
+                </a>
+              ) : (
+                <a
+                  href={buildOnboardingWhatsAppUrl(followUpWhatsAppMessage, whatsappNumber)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#063B2C] hover:bg-[#04251C] px-6 py-3.5 text-sm font-bold text-white shadow-sm transition"
+                >
+                  💬 إشعار سريع عبر واتساب (اختياري)
+                </a>
+              )}
+              <Link
+                href="/"
+                className="inline-flex items-center justify-center rounded-xl border border-[#E3EAE7] bg-white hover:bg-[#F6F8F7] px-5 py-3.5 text-sm font-semibold text-[#04251C] transition"
+              >
+                العودة إلى الرئيسية
+              </Link>
             </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label className={labelCls} htmlFor="receptionEmail">إيميل الاستقبال لاستلام الحجوزات</label>
-                <input id="receptionEmail" type="email" dir="ltr" className={`${inputCls} text-left`} value={receptionEmail} onChange={(e) => setReceptionEmail(e.target.value)} placeholder="reception@clinic.sa" />
-              </div>
-              <div>
-                <label className={labelCls} htmlFor="receptionPhone">رقم هاتف الاستقبال</label>
-                <input id="receptionPhone" type="tel" dir="ltr" className={`${inputCls} text-left`} value={receptionPhone} onChange={(e) => setReceptionPhone(e.target.value)} placeholder="05XXXXXXXX" />
-              </div>
-            </div>
-            <p className="rounded-xl bg-teal-50 px-3.5 py-2.5 text-xs text-teal-900 leading-relaxed">
-              🔐 الإيميل ورقم الهاتف للإعداد التشغيلي فقط (استلام طلبات الحجز والتنسيق معكم)، ولا يظهران للمراجعين
-              ولا يُحفظان في ملفات المساعد.
-            </p>
 
             {devMode && (
-              <div>
-                <label className={labelCls} htmlFor="slug">المعرّف اللاتيني (slug) — اختياري</label>
-                <input id="slug" dir="ltr" className={`${inputCls} text-left font-mono`} value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase())} placeholder={suggestedSlug || "clinic-riyadh"} />
-                <p className={hintCls}>المقترح تلقائياً: <span className="font-mono">{suggestedSlug || "—"}</span></p>
+              <div className="border-t border-[#E3EAE7] pt-5 space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className={btnSecondary}
+                    onClick={() => downloadJson(intakeFilename, buildIntakeFile(result.submission))}
+                  >
+                    تحميل ملف البيانات (JSON)
+                  </button>
+                  <button
+                    type="button"
+                    className={btnSecondary}
+                    onClick={() => copy("summary", buildOnboardingSummaryText(result.submission))}
+                  >
+                    {copied === "summary" ? "تم النسخ ✓" : "نسخ الملخص"}
+                  </button>
+                  <button
+                    type="button"
+                    className={btnSecondary}
+                    onClick={() => copy("prompt", formatOnboardingAgentPrompt(result.submission))}
+                  >
+                    {copied === "prompt" ? "تم النسخ ✓" : "نسخ برومبت جاهز للـ Agent"}
+                  </button>
+                </div>
+                <div className="space-y-3" dir="ltr">
+                  <div className="rounded-xl bg-[#04251C] p-3.5 text-xs text-[#E5CC8C] font-mono">
+                    npm run new-clinic -- --from {intakeFilename}
+                  </div>
+                  <details open className="rounded-xl border border-[#E3EAE7]">
+                    <summary className="cursor-pointer px-3.5 py-2 text-sm font-semibold text-[#04251C]">
+                      src/stores/{result.files.slug}/config.json
+                    </summary>
+                    <pre className="max-h-72 overflow-auto p-3.5 text-xs text-[#04251C]">
+                      {JSON.stringify(result.files.config, null, 2)}
+                    </pre>
+                  </details>
+                  <details className="rounded-xl border border-[#E3EAE7]">
+                    <summary className="cursor-pointer px-3.5 py-2 text-sm font-semibold text-[#04251C]">
+                      src/stores/{result.files.slug}/catalog.json ({result.files.catalog.length})
+                    </summary>
+                    <pre className="max-h-72 overflow-auto p-3.5 text-xs text-[#04251C]">
+                      {JSON.stringify(result.files.catalog, null, 2)}
+                    </pre>
+                  </details>
+                </div>
               </div>
             )}
           </section>
-
-          {/* Section 2 */}
-          <section className={cardCls}>
-            <SectionTitle n={2} title="أوقات العمل والسياسات" />
-            <div>
-              <label className={labelCls} htmlFor="workingHours">ساعات العمل *</label>
-              <input id="workingHours" className={inputCls} value={workingHours} onChange={(e) => setWorkingHours(e.target.value)} placeholder="مثال: من السبت إلى الخميس، 10 صباحاً - 10 مساءً" />
-            </div>
-
-            <div>
-              <span className={labelCls}>أيام الإجازة الأسبوعية</span>
-              <div className="flex flex-wrap gap-2">
-                {WEEKDAY_LABELS_AR.map((label, day) => {
-                  const on = closedWeekdays.includes(day);
-                  return (
-                    <button
-                      key={day}
-                      type="button"
-                      aria-pressed={on}
-                      onClick={() => setClosedWeekdays((list) => (on ? list.filter((d) => d !== day) : [...list, day]))}
-                      className={`rounded-full border px-3.5 py-1.5 text-sm transition cursor-pointer ${on ? "border-teal-600 bg-teal-600 text-white" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
+        ) : (
+          <form onSubmit={onSubmit} className="space-y-6" noValidate>
+            {/* Section 1 */}
+            <section className={cardCls}>
+              <SectionTitle n={1} title="البيانات الأساسية" />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className={labelCls} htmlFor="clinicName">اسم العيادة *</label>
+                  <input
+                    id="clinicName"
+                    className={inputCls}
+                    value={clinicName}
+                    onChange={(e) => setClinicName(e.target.value)}
+                    placeholder="مثال: عيادات النخبة للجلدية والتجميل"
+                  />
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="city">المدينة *</label>
+                  <input
+                    id="city"
+                    className={inputCls}
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                    placeholder="مثال: الرياض"
+                  />
+                </div>
               </div>
-            </div>
 
-            <div>
-              <span className={labelCls}>التقسيط</span>
-              <div className="flex flex-wrap gap-4 text-sm text-slate-700">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" className="h-4 w-4 accent-teal-600" checked={tabby} onChange={(e) => setTabby(e.target.checked)} /> تابي (Tabby)
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" className="h-4 w-4 accent-teal-600" checked={tamara} onChange={(e) => setTamara(e.target.checked)} /> تمارا (Tamara)
-                </label>
-              </div>
-              <input className={`${inputCls} mt-2`} value={installmentsNote} onChange={(e) => setInstallmentsNote(e.target.value)} placeholder="ملاحظة إضافية (اختياري): مثال: التقسيط متاح للباقات فوق 1000 ريال" aria-label="ملاحظة التقسيط" />
-            </div>
-
-            <div>
-              <label className={labelCls} htmlFor="cancellationPolicy">سياسة الإلغاء / التعديل *</label>
-              <textarea id="cancellationPolicy" rows={2} className={inputCls} value={cancellationPolicy} onChange={(e) => setCancellationPolicy(e.target.value)} placeholder="مثال: يمكن إلغاء أو تعديل الموعد مجاناً قبل 24 ساعة من موعده." />
-            </div>
-
-            <fieldset>
-              <legend className={labelCls}>ربط الواتساب</legend>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className={`rounded-xl border p-3.5 cursor-pointer transition ${whatsappMode === "new_sim" ? "border-teal-600 bg-teal-50" : "border-slate-200 hover:bg-slate-50"}`}>
-                  <span className="flex items-center gap-2 font-semibold text-sm text-slate-900">
-                    <input type="radio" name="whatsappMode" className="accent-teal-600" checked={whatsappMode === "new_sim"} onChange={() => setWhatsappMode("new_sim")} />
-                    شريحة جديدة
-                  </span>
-                  <span className={hintCls + " block"}>رقم مخصص للمساعد الذكي — الأسهل والأسرع في التفعيل.</span>
-                </label>
-                <label className={`rounded-xl border p-3.5 cursor-pointer transition ${whatsappMode === "coexistence" ? "border-teal-600 bg-teal-50" : "border-slate-200 hover:bg-slate-50"}`}>
-                  <span className="flex items-center gap-2 font-semibold text-sm text-slate-900">
-                    <input type="radio" name="whatsappMode" className="accent-teal-600" checked={whatsappMode === "coexistence"} onChange={() => setWhatsappMode("coexistence")} />
-                    ربط رقم العيادة الحالي عبر Coexistence
-                  </span>
-                  <span className={hintCls + " block"}>
-                    يبقى رقمكم الحالي على تطبيق واتساب للأعمال. يُشترط فتح التطبيق على الجوال مرة واحدة على الأقل كل 13
-                    يوماً، وسيتم فصل الأجهزة المرتبطة (واتساب ويب/سطح المكتب) عند الربط.
-                  </span>
-                </label>
-              </div>
-            </fieldset>
-          </section>
-
-          {/* Section 3 */}
-          <section className={cardCls}>
-            <SectionTitle n={3} title="الخدمات والأسعار" sub="الأسعار هنا هي اللي بيرد بها المساعد حرفياً — لا يخترع أي سعر أو عرض." />
-            <div className="grid gap-2 sm:grid-cols-2">
-              {([
-                ["manual", "إدخال الخدمات هنا"],
-                ["whatsapp_attachment", "سأرسل قائمة الأسعار (PDF أو صور) عبر واتساب"],
-              ] as const).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={pricingMode === mode}
-                  onClick={() => setPricingMode(mode)}
-                  className={`rounded-xl border px-3.5 py-2.5 text-sm font-semibold transition cursor-pointer ${pricingMode === mode ? "border-teal-600 bg-teal-600 text-white" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {pricingMode === "whatsapp_attachment" ? (
-              <p className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-3 text-sm text-amber-950 leading-relaxed">
-                📎 أرسلوا قائمة الأسعار المعتمدة في نفس محادثة الواتساب بعد إرسال الاستمارة. سنجهّز الخدمات منها
-                ونرسل لكم رابط تجربة لمراجعتها واعتمادها قبل التشغيل الفعلي.
-              </p>
-            ) : (
-              <div className="space-y-3">
-                {services.map((row, idx) => (
-                  <div key={row.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold text-slate-800">خدمة {idx + 1}</span>
-                      {services.length > 1 && (
-                        <button type="button" className="text-xs text-rose-600 hover:text-rose-800 cursor-pointer" onClick={() => setServices((rows) => rows.filter((r) => r.id !== row.id))}>
-                          حذف
+              <div>
+                <span className={labelCls}>الفروع</span>
+                <div className="space-y-2">
+                  {branches.map((b, i) => (
+                    <div key={i} className="flex gap-2">
+                      <input
+                        className={inputCls}
+                        value={b}
+                        onChange={(e) =>
+                          setBranches((list) => list.map((x, j) => (j === i ? e.target.value : x)))
+                        }
+                        placeholder={`مثال: فرع ${i === 0 ? "حي الملقا" : "حي النرجس"}`}
+                        aria-label={`الفرع ${i + 1}`}
+                      />
+                      {branches.length > 1 && (
+                        <button
+                          type="button"
+                          className="shrink-0 rounded-xl border border-[#E3EAE7] px-3 text-[#4D615A] hover:bg-[#F6F8F7] cursor-pointer"
+                          onClick={() => setBranches((list) => list.filter((_, j) => j !== i))}
+                          aria-label="حذف الفرع"
+                        >
+                          ✕
                         </button>
                       )}
                     </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <input className={inputCls} value={row.name} onChange={(e) => updateService(row.id, { name: e.target.value })} placeholder="اسم الخدمة (مثال: ليزر كامل الجسم)" aria-label="اسم الخدمة" />
-                      <div className="flex gap-2">
-                        <input className={inputCls} inputMode="decimal" value={row.price} onChange={(e) => updateService(row.id, { price: e.target.value })} placeholder="السعر بالريال" aria-label="السعر بالريال" />
-                        <select className={`${inputCls} max-w-[9rem]`} value={row.priceType} onChange={(e) => updateService(row.id, { priceType: e.target.value as PriceType })} aria-label="نوع السعر">
-                          <option value="fixed">سعر ثابت</option>
-                          <option value="from">يبدأ من</option>
-                        </select>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="mt-2 text-sm font-semibold text-[#063B2C] hover:text-[#04251C] cursor-pointer"
+                  onClick={() => setBranches((list) => [...list, ""])}
+                >
+                  + إضافة فرع
+                </button>
+                <p className={hintCls}>إذا تُركت فارغة سنستخدم اسم المدينة كفرع واحد.</p>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className={labelCls} htmlFor="receptionEmail">إيميل الاستقبال لاستلام الحجوزات</label>
+                  <input
+                    id="receptionEmail"
+                    type="email"
+                    dir="ltr"
+                    className={`${inputCls} text-left`}
+                    value={receptionEmail}
+                    onChange={(e) => setReceptionEmail(e.target.value)}
+                    placeholder="reception@clinic.sa"
+                  />
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="receptionPhone">رقم جوال التواصل / الاستقبال</label>
+                  <input
+                    id="receptionPhone"
+                    type="tel"
+                    dir="ltr"
+                    className={`${inputCls} text-left`}
+                    value={receptionPhone}
+                    onChange={(e) => setReceptionPhone(e.target.value)}
+                    placeholder="05XXXXXXXX"
+                  />
+                </div>
+              </div>
+              <p className="rounded-xl border border-[#E3EAE7] bg-[#F6F8F7] px-3.5 py-2.5 text-xs text-[#4D615A] leading-relaxed">
+                🔐 الإيميل ورقم الجوال للإعداد التشغيلي وإرسال رابط النسخة التجريبية فقط، ولا يظهران للمراجعين.
+              </p>
+
+              {devMode && (
+                <div>
+                  <label className={labelCls} htmlFor="slug">المعرّف اللاتيني (slug) — اختياري</label>
+                  <input
+                    id="slug"
+                    dir="ltr"
+                    className={`${inputCls} text-left font-mono`}
+                    value={slug}
+                    onChange={(e) => setSlug(e.target.value.toLowerCase())}
+                    placeholder={suggestedSlug || "clinic-riyadh"}
+                  />
+                  <p className={hintCls}>
+                    المقترح تلقائياً: <span className="font-mono">{suggestedSlug || "—"}</span>
+                  </p>
+                </div>
+              )}
+            </section>
+
+            {/* Section 2 */}
+            <section className={cardCls}>
+              <SectionTitle n={2} title="أوقات العمل والسياسات" />
+              <div>
+                <label className={labelCls} htmlFor="workingHours">ساعات العمل *</label>
+                <input
+                  id="workingHours"
+                  className={inputCls}
+                  value={workingHours}
+                  onChange={(e) => setWorkingHours(e.target.value)}
+                  placeholder="مثال: من السبت إلى الخميس، 10 صباحاً - 10 مساءً"
+                />
+              </div>
+
+              <div>
+                <span className={labelCls}>أيام الإجازة الأسبوعية</span>
+                <div className="flex flex-wrap gap-2">
+                  {WEEKDAY_LABELS_AR.map((label, day) => {
+                    const on = closedWeekdays.includes(day);
+                    return (
+                      <button
+                        key={day}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() =>
+                          setClosedWeekdays((list) =>
+                            on ? list.filter((d) => d !== day) : [...list, day]
+                          )
+                        }
+                        className={`rounded-full border px-3.5 py-1.5 text-sm transition cursor-pointer ${
+                          on
+                            ? "border-[#063B2C] bg-[#063B2C] text-white font-semibold"
+                            : "border-[#E3EAE7] bg-white text-[#4D615A] hover:bg-[#F6F8F7]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <span className={labelCls}>التقسيط</span>
+                <div className="flex flex-wrap gap-4 text-sm text-[#04251C]">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-[#063B2C]"
+                      checked={tabby}
+                      onChange={(e) => setTabby(e.target.checked)}
+                    />{" "}
+                    تابي (Tabby)
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-[#063B2C]"
+                      checked={tamara}
+                      onChange={(e) => setTamara(e.target.checked)}
+                    />{" "}
+                    تمارا (Tamara)
+                  </label>
+                </div>
+                <input
+                  className={`${inputCls} mt-2`}
+                  value={installmentsNote}
+                  onChange={(e) => setInstallmentsNote(e.target.value)}
+                  placeholder="ملاحظة إضافية (اختياري): مثال: التقسيط متاح للباقات فوق 1000 ريال"
+                  aria-label="ملاحظة التقسيط"
+                />
+              </div>
+
+              <div>
+                <label className={labelCls} htmlFor="cancellationPolicy">سياسة الإلغاء / التعديل *</label>
+                <textarea
+                  id="cancellationPolicy"
+                  rows={2}
+                  className={inputCls}
+                  value={cancellationPolicy}
+                  onChange={(e) => setCancellationPolicy(e.target.value)}
+                  placeholder="مثال: يمكن إلغاء أو تعديل الموعد مجاناً قبل 24 ساعة من موعده."
+                />
+              </div>
+
+              <fieldset>
+                <legend className={labelCls}>طريقة ربط واتساب العيادة</legend>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label
+                    className={`rounded-xl border p-3.5 cursor-pointer transition ${
+                      whatsappMode === "new_sim"
+                        ? "border-[#063B2C] bg-[#E6F4EE]/55"
+                        : "border-[#E3EAE7] hover:bg-[#F6F8F7]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 font-semibold text-sm text-[#04251C]">
+                      <input
+                        type="radio"
+                        name="whatsappMode"
+                        className="accent-[#063B2C]"
+                        checked={whatsappMode === "new_sim"}
+                        onChange={() => setWhatsappMode("new_sim")}
+                      />
+                      شريحة جديدة
+                    </span>
+                    <span className={`${hintCls} block`}>رقم مخصص للمساعد الذكي — الأسهل والأسرع في التفعيل.</span>
+                  </label>
+                  <label
+                    className={`rounded-xl border p-3.5 cursor-pointer transition ${
+                      whatsappMode === "coexistence"
+                        ? "border-[#063B2C] bg-[#E6F4EE]/55"
+                        : "border-[#E3EAE7] hover:bg-[#F6F8F7]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 font-semibold text-sm text-[#04251C]">
+                      <input
+                        type="radio"
+                        name="whatsappMode"
+                        className="accent-[#063B2C]"
+                        checked={whatsappMode === "coexistence"}
+                        onChange={() => setWhatsappMode("coexistence")}
+                      />
+                      ربط رقم العيادة الحالي (Coexistence)
+                    </span>
+                    <span className={`${hintCls} block`}>
+                      يبقى رقمكم الحالي على تطبيق واتساب للأعمال مع فتح التطبيق مرة كل 13 يوماً على الأقل.
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
+            </section>
+
+            {/* Section 3 */}
+            <section className={cardCls}>
+              <SectionTitle
+                n={3}
+                title="الخدمات والأسعار"
+                sub="الأسعار هنا هي التي يلتزم بها المساعد حرفياً — بدون اختراع أي سعر أو عرض."
+              />
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(
+                  [
+                    ["manual", "إدخال الخدمات هنا"],
+                    ["whatsapp_attachment", "سأرسل قائمة الأسعار (PDF أو صور) عبر واتساب"],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={pricingMode === mode}
+                    onClick={() => setPricingMode(mode)}
+                    className={`rounded-xl border px-3.5 py-2.5 text-sm font-semibold transition cursor-pointer ${
+                      pricingMode === mode
+                        ? "border-[#063B2C] bg-[#063B2C] text-white"
+                        : "border-[#E3EAE7] bg-white text-[#4D615A] hover:bg-[#F6F8F7]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {pricingMode === "whatsapp_attachment" ? (
+                <p className="rounded-xl border border-[#C9A44C]/55 bg-[#FFFBF0] px-4 py-3 text-sm text-[#04251C] leading-relaxed">
+                  📎 بعد اعتماد الاستمارة سيظهر لكم زر مباشر لإرسال ملف قائمة الأسعار (PDF أو صور) إلى فريق رَدّك
+                  على واتساب مباشرة.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {services.map((row, idx) => (
+                    <div
+                      key={row.id}
+                      className="rounded-xl border border-[#E3EAE7] bg-[#F6F8F7]/70 p-3.5 space-y-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-bold text-[#04251C]">خدمة {idx + 1}</span>
+                        {services.length > 1 && (
+                          <button
+                            type="button"
+                            className="text-xs text-rose-600 hover:text-rose-800 cursor-pointer"
+                            onClick={() => setServices((rows) => rows.filter((r) => r.id !== row.id))}
+                          >
+                            حذف
+                          </button>
+                        )}
                       </div>
-                      <input className={inputCls} value={row.duration} onChange={(e) => updateService(row.id, { duration: e.target.value })} placeholder="المدة (اختياري، مثال: 45 دقيقة)" aria-label="المدة" />
-                      <input className={inputCls} value={row.offerNote} onChange={(e) => updateService(row.id, { offerNote: e.target.value })} placeholder="ملاحظة العرض (اختياري)" aria-label="ملاحظة العرض" />
-                      {row.offerNote.trim() && (
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-600 mb-1">تاريخ انتهاء العرض</label>
-                          <input type="date" dir="ltr" className={inputCls} value={row.offerEndsAt} onChange={(e) => updateService(row.id, { offerEndsAt: e.target.value })} aria-label="تاريخ انتهاء العرض" />
-                          <p className={hintCls}>بعد هذا التاريخ لن يذكر المساعد العرض نهائياً.</p>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <input
+                          className={inputCls}
+                          value={row.name}
+                          onChange={(e) => updateService(row.id, { name: e.target.value })}
+                          placeholder="اسم الخدمة (مثال: ليزر كامل الجسم)"
+                          aria-label="اسم الخدمة"
+                        />
+                        <div className="flex gap-2">
+                          <input
+                            className={inputCls}
+                            inputMode="decimal"
+                            value={row.price}
+                            onChange={(e) => updateService(row.id, { price: e.target.value })}
+                            placeholder="السعر بالريال"
+                            aria-label="السعر بالريال"
+                          />
+                          <select
+                            className={`${inputCls} max-w-[9rem]`}
+                            value={row.priceType}
+                            onChange={(e) =>
+                              updateService(row.id, { priceType: e.target.value as PriceType })
+                            }
+                            aria-label="نوع السعر"
+                          >
+                            <option value="fixed">سعر ثابت</option>
+                            <option value="from">يبدأ من</option>
+                          </select>
+                        </div>
+                        <input
+                          className={inputCls}
+                          value={row.duration}
+                          onChange={(e) => updateService(row.id, { duration: e.target.value })}
+                          placeholder="المدة (اختياري، مثال: 45 دقيقة)"
+                          aria-label="المدة"
+                        />
+                        <input
+                          className={inputCls}
+                          value={row.offerNote}
+                          onChange={(e) => updateService(row.id, { offerNote: e.target.value })}
+                          placeholder="ملاحظة العرض (اختياري)"
+                          aria-label="ملاحظة العرض"
+                        />
+                        {row.offerNote.trim() && (
+                          <div>
+                            <label className="block text-xs font-semibold text-[#4D615A] mb-1">
+                              تاريخ انتهاء العرض
+                            </label>
+                            <input
+                              type="date"
+                              dir="ltr"
+                              className={inputCls}
+                              value={row.offerEndsAt}
+                              onChange={(e) => updateService(row.id, { offerEndsAt: e.target.value })}
+                              aria-label="تاريخ انتهاء العرض"
+                            />
+                            <p className={hintCls}>بعد هذا التاريخ لن يذكر المساعد العرض نهائياً.</p>
+                          </div>
+                        )}
+                      </div>
+                      {branchOptions.length > 1 && (
+                        <div className="flex flex-wrap items-center gap-3 text-sm text-[#04251C]">
+                          <span className="text-xs font-semibold text-[#4D615A]">متوفرة في:</span>
+                          {branchOptions.map((b) => (
+                            <label key={b} className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                className="h-4 w-4 accent-[#063B2C]"
+                                checked={row.branches.includes(b)}
+                                onChange={(e) =>
+                                  updateService(row.id, {
+                                    branches: e.target.checked
+                                      ? [...row.branches, b]
+                                      : row.branches.filter((x) => x !== b),
+                                  })
+                                }
+                              />
+                              {b}
+                            </label>
+                          ))}
+                          <span className={hintCls}>(بدون اختيار = جميع الفروع)</span>
                         </div>
                       )}
                     </div>
-                    {branchOptions.length > 1 && (
-                      <div className="flex flex-wrap items-center gap-3 text-sm text-slate-700">
-                        <span className="text-xs font-semibold text-slate-600">متوفرة في:</span>
-                        {branchOptions.map((b) => (
-                          <label key={b} className="inline-flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              className="h-4 w-4 accent-teal-600"
-                              checked={row.branches.includes(b)}
-                              onChange={(e) =>
-                                updateService(row.id, {
-                                  branches: e.target.checked ? [...row.branches, b] : row.branches.filter((x) => x !== b),
-                                })
-                              }
-                            />
-                            {b}
-                          </label>
-                        ))}
-                        <span className={hintCls}>(بدون اختيار = جميع الفروع)</span>
-                      </div>
-                    )}
-                  </div>
-                ))}
-                <button type="button" className={btnSecondary} onClick={() => setServices((rows) => [...rows, newRow()])}>
-                  + إضافة خدمة
-                </button>
-              </div>
-            )}
-          </section>
-
-          {/* Section 4 */}
-          <section className={cardCls}>
-            <SectionTitle n={4} title="اعتماد البيانات" />
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label className={labelCls} htmlFor="approverName">اسم المعتمد *</label>
-                <input id="approverName" className={inputCls} value={approverName} onChange={(e) => setApproverName(e.target.value)} />
-              </div>
-              <div>
-                <label className={labelCls} htmlFor="approverRole">الصفة / المنصب *</label>
-                <input id="approverRole" className={inputCls} value={approverRole} onChange={(e) => setApproverRole(e.target.value)} placeholder="مثال: مدير العيادة" />
-              </div>
-            </div>
-            <label className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm text-slate-800 cursor-pointer">
-              <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-teal-600" checked={approved} onChange={(e) => setApproved(e.target.checked)} />
-              <span>أقرّ بأن الأسعار والخدمات والسياسات المذكورة معتمدة من إدارة العيادة للرد بها عبر المساعد الذكي (رَدّك).</span>
-            </label>
-            <p className={hintCls}>يُسجَّل وقت الاعتماد تلقائياً بتوقيت الرياض عند الإرسال.</p>
-          </section>
-
-          {issues.length > 0 && (
-            <div id="onboard-issues" role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900">
-              <p className="font-bold mb-1.5">فضلاً راجعوا الحقول التالية:</p>
-              <ul className="list-disc pr-5 space-y-0.5">
-                {issues.map((i) => (
-                  <li key={i}>{describeIssue(i)}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <button type="submit" className="w-full rounded-2xl bg-teal-600 px-6 py-3.5 text-base font-bold text-white shadow-md hover:bg-teal-700 transition cursor-pointer">
-            تجهيز وإرسال الاستمارة
-          </button>
-        </form>
-
-        {result && (
-          <section id="onboard-result" className={`${cardCls} border-teal-300`}>
-            <SectionTitle n={5} title="الاستمارة جاهزة ✅" sub={`وقت الاعتماد: ${result.submission.approvedAt}`} />
-            {result.whatsapp.truncated && (
-              <p className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-3 text-sm text-amber-950 leading-relaxed">
-                ⚠️ تفاصيل الاستمارة أطول من حد رسالة الواتساب. فضلاً <strong>حمّلوا ملف البيانات (JSON) أولاً</strong>،
-                ثم اضغطوا &quot;إرسال الاستمارة عبر واتساب&quot; وأرفقوا الملف <span className="font-mono" dir="ltr">{intakeFilename}</span> في
-                نفس المحادثة.
-              </p>
-            )}
-            <div className="flex flex-col sm:flex-row flex-wrap gap-2">
-              <a
-                href={buildOnboardingWhatsAppUrl(result.whatsapp.text, whatsappNumber)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#25d366] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#1ebe5a] transition"
-              >
-                إرسال الاستمارة عبر واتساب
-              </a>
-              <button type="button" className={btnSecondary} onClick={() => downloadJson(intakeFilename, buildIntakeFile(result.submission))}>
-                تحميل ملف البيانات (JSON)
-              </button>
-              <button type="button" className={btnSecondary} onClick={() => copy("summary", buildOnboardingSummaryText(result.submission))}>
-                {copied === "summary" ? "تم النسخ ✓" : "نسخ الملخص"}
-              </button>
-              {devMode && (
-                <button type="button" className={btnSecondary} onClick={() => copy("prompt", formatOnboardingAgentPrompt(result.submission))}>
-                  {copied === "prompt" ? "تم النسخ ✓" : "نسخ برومبت جاهز للـ Agent"}
-                </button>
-              )}
-            </div>
-
-            <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-xl bg-slate-50 p-3.5 text-xs text-slate-800 leading-relaxed">
-              {buildOnboardingSummaryText(result.submission)}
-            </pre>
-
-            {devMode && (
-              <div className="space-y-3" dir="ltr">
-                <div className="rounded-xl bg-slate-900 p-3.5 text-xs text-emerald-200 font-mono">
-                  npm run new-clinic -- --from {intakeFilename}
+                  ))}
+                  <button
+                    type="button"
+                    className={btnSecondary}
+                    onClick={() => setServices((rows) => [...rows, newRow()])}
+                  >
+                    + إضافة خدمة
+                  </button>
                 </div>
-                {result.files.warnings.length > 0 && (
-                  <ul className="rounded-xl bg-amber-50 p-3.5 text-xs text-amber-900 list-disc pl-5 space-y-0.5">
-                    {result.files.warnings.map((w) => (
-                      <li key={w}>{w}</li>
-                    ))}
-                  </ul>
-                )}
-                <details open className="rounded-xl border border-slate-200">
-                  <summary className="cursor-pointer px-3.5 py-2 text-sm font-semibold text-slate-700">src/stores/{result.files.slug}/config.json</summary>
-                  <pre className="max-h-80 overflow-auto p-3.5 text-xs text-slate-800">{JSON.stringify(result.files.config, null, 2)}</pre>
-                </details>
-                <details className="rounded-xl border border-slate-200">
-                  <summary className="cursor-pointer px-3.5 py-2 text-sm font-semibold text-slate-700">src/stores/{result.files.slug}/catalog.json ({result.files.catalog.length})</summary>
-                  <pre className="max-h-80 overflow-auto p-3.5 text-xs text-slate-800">{JSON.stringify(result.files.catalog, null, 2)}</pre>
-                </details>
+              )}
+            </section>
+
+            {/* Section 4 */}
+            <section className={cardCls}>
+              <SectionTitle n={4} title="اعتماد البيانات" />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className={labelCls} htmlFor="approverName">اسم المعتمد *</label>
+                  <input
+                    id="approverName"
+                    className={inputCls}
+                    value={approverName}
+                    onChange={(e) => setApproverName(e.target.value)}
+                    placeholder="الاسم الكريم"
+                  />
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="approverRole">الصفة / المنصب *</label>
+                  <input
+                    id="approverRole"
+                    className={inputCls}
+                    value={approverRole}
+                    onChange={(e) => setApproverRole(e.target.value)}
+                    placeholder="مثال: مدير العيادة"
+                  />
+                </div>
+              </div>
+              <label className="flex items-start gap-3 rounded-xl border border-[#E3EAE7] bg-[#F6F8F7] p-3.5 text-sm text-[#04251C] cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[#063B2C]"
+                  checked={approved}
+                  onChange={(e) => setApproved(e.target.checked)}
+                />
+                <span>
+                  أقرّ بأن الأسعار والخدمات والسياسات المذكورة معتمدة من إدارة العيادة للرد بها عبر المساعد الذكي
+                  (رَدّك).
+                </span>
+              </label>
+              <p className={hintCls}>يُسجَّل وقت الاعتماد تلقائياً بتوقيت الرياض عند الإرسال.</p>
+            </section>
+
+            {issues.length > 0 && (
+              <div
+                id="onboard-issues"
+                role="alert"
+                className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900"
+              >
+                <p className="font-bold mb-1.5">فضلاً راجعوا الحقول التالية:</p>
+                <ul className="list-disc pr-5 space-y-0.5">
+                  {issues.map((i) => (
+                    <li key={i}>{describeIssue(i)}</li>
+                  ))}
+                </ul>
               </div>
             )}
-          </section>
+
+            {submitError && (
+              <div
+                role="alert"
+                className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900 font-medium"
+              >
+                {submitError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full rounded-2xl bg-[#063B2C] hover:bg-[#04251C] disabled:opacity-60 px-6 py-4 text-base font-bold text-white shadow-md transition cursor-pointer border border-[#C9A44C]/40"
+            >
+              {submitting ? "جاري إرسال واعتماد البيانات..." : "اعتماد وإرسال طلب النسخة التجريبية ✨"}
+            </button>
+          </form>
         )}
 
-        <footer className="pb-6 text-center text-xs text-slate-400">رَدّك — استقبال وحجوزات عيادتك على واتساب 24 ساعة</footer>
-      </div>
-    </main>
+        <footer className="pb-6 text-center text-xs text-[#4D615A]">
+          رَدّك — استقبال وحجوزات عيادتك على واتساب 24 ساعة •{" "}
+          <span dir="ltr">raddak.app</span>
+        </footer>
+      </main>
+    </div>
   );
 }

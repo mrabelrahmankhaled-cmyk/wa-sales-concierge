@@ -281,3 +281,241 @@ export async function sendTelegramTestNotification(opts?: {
     fetchImpl: opts?.fetchImpl,
   });
 }
+
+function extFromMimeType(mimeType: string | undefined, fallbackMediaType: string): string {
+  const mime = (mimeType ?? "").toLowerCase().split(";")[0].trim();
+  const map: Record<string, string> = {
+    "application/pdf": "pdf",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "audio/ogg": "ogg",
+    "audio/mpeg": "mp3",
+    "audio/mp4": "m4a",
+    "audio/aac": "aac",
+    "video/mp4": "mp4",
+    "text/csv": "csv",
+    "text/plain": "txt",
+    "application/json": "json",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/vnd.ms-excel": "xls",
+  };
+  if (map[mime]) return map[mime];
+  if (fallbackMediaType === "image") return "jpg";
+  if (fallbackMediaType === "audio" || fallbackMediaType === "voice") return "ogg";
+  if (fallbackMediaType === "video") return "mp4";
+  return "bin";
+}
+
+function sanitizeAttachmentFilename(raw: string): string {
+  const cleaned = raw.replace(/[\\/:*?"<>|\r\n]+/g, "_").trim();
+  return cleaned.length > 0 ? cleaned.slice(0, 120) : "attachment.bin";
+}
+
+/**
+ * Sends a file attachment (e.g., `<slug>-intake.json` or a WhatsApp price-list PDF/image)
+ * to all configured Telegram admin chat IDs via `sendDocument`. Never throws or logs PII.
+ */
+export async function sendTelegramDocumentAlert(params: {
+  filename: string;
+  mimeType: string;
+  content: Uint8Array | string;
+  captionHtml: string;
+  buttonText: string;
+  buttonUrl: string;
+  slug: string;
+  fetchImpl?: typeof fetch;
+}): Promise<TelegramNotifyResult> {
+  const token = getBotToken();
+  const chatIds = getChatIds();
+  if (!token || chatIds.length === 0) {
+    return { ok: false, sent: false, skippedReason: "not_configured" };
+  }
+
+  const fetchFn = params.fetchImpl ?? fetch;
+  const endpoint = `https://api.telegram.org/bot${token}/sendDocument`;
+  const safeName = sanitizeAttachmentFilename(params.filename);
+  const safeCaption =
+    params.captionHtml.length <= 1000
+      ? params.captionHtml
+      : `${params.captionHtml.slice(0, 997)}…`;
+  const blobPart =
+    typeof params.content === "string"
+      ? params.content
+      : new Uint8Array(params.content);
+
+  let anySent = false;
+  let lastStatus: number | undefined;
+  let lastError: string | undefined;
+
+  for (const chatId of chatIds) {
+    const started = Date.now();
+    try {
+      const form = new FormData();
+      form.append("chat_id", chatId);
+      form.append("document", new Blob([blobPart], { type: params.mimeType }), safeName);
+      form.append("caption", safeCaption);
+      form.append("parse_mode", "HTML");
+      form.append(
+        "reply_markup",
+        JSON.stringify({
+          inline_keyboard: [[{ text: params.buttonText, url: params.buttonUrl }]],
+        })
+      );
+
+      const res = await fetchFn(endpoint, {
+        method: "POST",
+        body: form,
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      lastStatus = res.status;
+      if (res.ok) {
+        anySent = true;
+        logSafe("info", "telegram_doc_notify", {
+          slug: params.slug,
+          status: res.status,
+          latencyMs: Date.now() - started,
+        });
+      } else {
+        let errorCode = `http_${res.status}`;
+        try {
+          const data = (await res.json()) as { error_code?: unknown };
+          if (data?.error_code !== undefined) errorCode = `tg_${String(data.error_code)}`;
+        } catch {
+          // ignore unparsable response body
+        }
+        lastError = errorCode;
+        logSafe("warn", "telegram_doc_notify", {
+          slug: params.slug,
+          status: res.status,
+          errorCode,
+          latencyMs: Date.now() - started,
+        });
+      }
+    } catch (error) {
+      lastError = safeErrorCode(error);
+      logSafe("warn", "telegram_doc_notify", {
+        slug: params.slug,
+        status: "failed",
+        errorCode: lastError,
+        latencyMs: Date.now() - started,
+      });
+    }
+  }
+
+  return anySent
+    ? { ok: true, sent: true, status: lastStatus }
+    : { ok: false, sent: false, status: lastStatus, error: lastError ?? "telegram_doc_send_failed" };
+}
+
+/**
+ * Downloads an inbound WhatsApp media file (e.g. a clinic's price-list PDF or photo) from Meta Graph API
+ * and forwards the binary directly to Telegram admins via `sendDocument`. Never throws or logs PII.
+ */
+export async function forwardWhatsAppMediaToTelegram(params: {
+  storeSlug: string;
+  phone: string;
+  customerName?: string;
+  mediaId: string;
+  mediaType: string;
+  mimeType?: string;
+  filename?: string;
+  caption?: string;
+  accessToken?: string;
+  aiPaused: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<TelegramNotifyResult> {
+  if (!isTelegramConfigured()) {
+    return { ok: false, sent: false, skippedReason: "not_configured" };
+  }
+  const accessToken = params.accessToken?.trim() || process.env.WHATSAPP_ACCESS_TOKEN?.trim();
+  const mediaId = params.mediaId.trim();
+  if (!accessToken || !mediaId) {
+    return { ok: false, sent: false, error: "media_credentials_missing" };
+  }
+
+  const fetchFn = params.fetchImpl ?? fetch;
+  try {
+    const metaRes = await fetchFn(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(mediaId)}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(5_000),
+      }
+    );
+    if (!metaRes.ok) {
+      logSafe("warn", "whatsapp_media_fetch", {
+        slug: params.storeSlug,
+        status: metaRes.status,
+        reason: "meta_lookup_failed",
+      });
+      return { ok: false, sent: false, status: metaRes.status, error: "media_lookup_failed" };
+    }
+
+    const meta = (await metaRes.json()) as {
+      url?: string;
+      mime_type?: string;
+      file_size?: number;
+    };
+    if (!meta?.url || (typeof meta.file_size === "number" && meta.file_size > 15 * 1024 * 1024)) {
+      return { ok: false, sent: false, error: "media_unavailable_or_too_large" };
+    }
+
+    const binRes = await fetchFn(meta.url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!binRes.ok) {
+      logSafe("warn", "whatsapp_media_fetch", {
+        slug: params.storeSlug,
+        status: binRes.status,
+        reason: "media_download_failed",
+      });
+      return { ok: false, sent: false, status: binRes.status, error: "media_download_failed" };
+    }
+
+    const bytes = new Uint8Array(await binRes.arrayBuffer());
+    const mimeType = (params.mimeType || meta.mime_type || "application/octet-stream").trim();
+    const ext = extFromMimeType(mimeType, params.mediaType);
+    const filename = params.filename?.trim() || `whatsapp-${params.mediaType}-${Date.now()}.${ext}`;
+
+    const customerLabel = escapeTelegramHtml(params.customerName?.trim() || "بدون اسم محفوظ");
+    const phoneLabel = escapeTelegramHtml(formatPhoneForTelegram(params.phone));
+    const typeLabel = escapeTelegramHtml(params.mediaType);
+    let captionHtml =
+      `📎 <b>ملف / وسائط واردة على واتساب رَدّك</b>\n\n` +
+      `👤 <b>العميل:</b> ${customerLabel}\n` +
+      `📱 <b>الرقم/المعرّف:</b> <code>${phoneLabel}</code>\n` +
+      `🗂️ <b>النوع:</b> ${typeLabel}`;
+
+    if (params.caption?.trim()) {
+      captionHtml += `\n💬 <b>الوصف:</b> ${escapeTelegramHtml(truncateText(params.caption, 400))}`;
+    }
+    captionHtml += params.aiPaused
+      ? "\n\n⏸️ <i>البوت متوقف حالياً — بانتظار ردك البشري.</i>"
+      : "\n\n✅ <i>تم استلام المرفق وتوجيهه لفريق التجهيز.</i>";
+
+    return await sendTelegramDocumentAlert({
+      filename,
+      mimeType,
+      content: bytes,
+      captionHtml,
+      buttonText: "💬 فتح المحادثة والرد من الصندوق",
+      buttonUrl: buildInboxDeepLink(params.phone),
+      slug: params.storeSlug,
+      fetchImpl: fetchFn,
+    });
+  } catch (error) {
+    const errorCode = safeErrorCode(error);
+    logSafe("warn", "whatsapp_media_fetch", {
+      slug: params.storeSlug,
+      status: "failed",
+      errorCode,
+    });
+    return { ok: false, sent: false, error: errorCode };
+  }
+}
