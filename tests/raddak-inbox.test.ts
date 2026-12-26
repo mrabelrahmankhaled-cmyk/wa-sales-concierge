@@ -16,9 +16,13 @@ import {
 } from "../src/lib/agent";
 import { middleware } from "../src/middleware";
 import {
+  CLINIC_INBOX_COOKIE_NAME,
+  createClinicInboxSessionToken,
   createInboxSessionToken,
   INBOX_COOKIE_NAME,
   isInboxPasswordConfigured,
+  verifyClinicInboxPassword,
+  verifyClinicInboxSessionToken,
   verifyInboxPassword,
   verifyInboxSessionToken,
 } from "../src/lib/inbox-auth";
@@ -81,6 +85,10 @@ const ENV_KEYS = [
   "TELEGRAM_CHAT_ID",
   "TELEGRAM_NOTIFY_MODE",
   "NEXT_PUBLIC_APP_URL",
+  "COEXISTENCE_AUTO_RESUME_HOURS",
+  "INBOX_PASSWORD_DEMO_CLINIC",
+  "WA_TENANTS_JSON",
+  "WA_TOKEN_DEMO_CLINIC",
 ];
 
 function createMetaTextPayload(params: {
@@ -799,7 +807,9 @@ describe("13. Webhook Takeover, Escalation Auto-Pause, Media Handling & Auth Rou
     assert.equal(outbound.length, 2);
 
     // Logout clears cookie
-    const logoutRes = await authDELETE();
+    const logoutRes = await authDELETE(
+      new NextRequest("http://localhost/api/inbox/auth", { method: "DELETE" })
+    );
     assert.equal(logoutRes.status, 200);
     assert.ok((logoutRes.headers.get("set-cookie") ?? "").includes("Max-Age=0"));
   });
@@ -1889,5 +1899,240 @@ describe("18. VIP Clinic Onboarding Pipeline (/api/onboard, WhatsApp AI Tool, Me
     assert.equal(sentDocs[0].filename, "prices-2026.pdf");
     assert.equal(sentDocs[0].mime, "application/pdf");
     assert.equal(sentDocs[0].size, 5);
+  });
+});
+
+describe("19. Official Clinic Number Coexistence (smb_message_echoes) & Multi-Tenant /inbox/[slug] Isolation", () => {
+  const env = process.env as Record<string, string | undefined>;
+  let savedEnv: Record<string, string | undefined> = {};
+  const MASTER_PW = "MasterRaddak!2026";
+  const CLINIC_PW = "ClinicReception!2026";
+  const RADDAK_PHONE_ID = "555111222333";
+  const CLINIC_PHONE_ID = "999888111222";
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, env[k]]));
+    for (const k of ENV_KEYS) if (k !== "NODE_ENV") delete env[k];
+    env.WHATSAPP_PHONE_NUMBER_ID = RADDAK_PHONE_ID;
+    env.WHATSAPP_ACCESS_TOKEN = "meta-master-token";
+    env.WHATSAPP_VERIFY_TOKEN = "raddak_webhook_2026";
+    env.GEMINI_API_KEY = "AIza-fake-key";
+    env.INBOX_PASSWORD = MASTER_PW;
+    env.INBOX_PASSWORD_DEMO_CLINIC = CLINIC_PW;
+    env.WA_TENANTS_JSON = JSON.stringify({ [CLINIC_PHONE_ID]: "demo-clinic" });
+    env.WA_TOKEN_DEMO_CLINIC = "meta-clinic-token";
+    env.COEXISTENCE_AUTO_RESUME_HOURS = "12";
+    resetWebhookDeduplication();
+    clearSessionHistory();
+    resetModelCooldowns();
+    setWebhookTestDependencies(undefined);
+  });
+
+  afterEach(async () => {
+    await flushBackgroundTasks();
+    setWebhookTestDependencies(undefined);
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+  });
+
+  it("educates raddak-sales prompt on running on the clinic official number with AI + human coexistence", () => {
+    const store = loadStore("raddak-sales", { bypassCache: true });
+    const prompt = buildSystemPrompt(store);
+    assert.ok(prompt.includes("نفس رقم العيادة الرسمي"));
+    assert.ok(prompt.includes("WhatsApp Coexistence"));
+    assert.ok(prompt.includes("13 يوماً"));
+    assert.ok(prompt.includes("صندوق محادثات الاستقبال السحابي الخاص بالعيادة"));
+  });
+
+  it("auto-pauses AI on smb_message_echoes from clinic mobile app and auto-resumes after idle window", async () => {
+    let aiCalls = 0;
+    const mockAiClient: GenAIClientLike = {
+      models: {
+        async generateContent() {
+          aiCalls += 1;
+          return { text: "أهلاً بكم في عيادتنا!" };
+        },
+      },
+    };
+    const mockFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ messages: [{ id: "wamid.OUT_COEX" }] }), { status: 200 });
+
+    // 1. Clinic reception staff replies directly from WhatsApp Business mobile app -> smb_message_echoes
+    const echoRes = await handleWhatsAppWebhookPost(
+      {
+        object: "whatsapp_business_account",
+        entry: [
+          {
+            id: "WABA_CLINIC",
+            changes: [
+              {
+                field: "smb_message_echoes",
+                value: {
+                  messaging_product: "whatsapp",
+                  metadata: { phone_number_id: CLINIC_PHONE_ID },
+                  message_echoes: [
+                    {
+                      id: "wamid.ECHO_1",
+                      to: "966551112233",
+                      timestamp: "1760000000",
+                      type: "text",
+                      text: { body: "هلا بك معك الاستقبال" },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+    assert.equal(echoRes.processed, 1);
+
+    const clinicConv = await getInboxConversation("966551112233", { storeSlug: "demo-clinic" });
+    assert.equal(clinicConv?.aiPaused, true);
+    assert.equal(clinicConv?.pausedReason, "coexistence_app");
+    // Root raddak-sales inbox must NOT see clinic data
+    assert.equal(await getInboxConversation("966551112233"), null);
+
+    // 2. Patient replies right away while human staff is active -> AI MUST stay silent
+    const pausedTurn = await handleWhatsAppWebhookPost(
+      createMetaTextPayload({
+        phoneNumberId: CLINIC_PHONE_ID,
+        from: "966551112233",
+        id: "wamid.PAT_PAUSED",
+        body: "تمام شكراً لكم",
+      }),
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+    assert.equal(pausedTurn.replies.length, 0);
+    assert.equal(aiCalls, 0);
+
+    // 3. Simulate 13 hours of silence by backdating lastMessageAt via recordOutboundMessage
+    const oldDate = new Date(Date.now() - 13 * 60 * 60 * 1000);
+    await recordOutboundMessage(
+      {
+        phone: "966551112233",
+        storeSlug: "demo-clinic",
+        sender: "human",
+        text: "موعدك مؤكد",
+        pauseAi: true,
+        pausedReason: "coexistence_app",
+        now: oldDate,
+      },
+      { storeSlug: "demo-clinic" }
+    );
+
+    // 4. Returning patient messages after 13h (> 12h idle window) -> AI auto-resumes!
+    const resumedTurn = await handleWhatsAppWebhookPost(
+      createMetaTextPayload({
+        phoneNumberId: CLINIC_PHONE_ID,
+        from: "966551112233",
+        id: "wamid.PAT_RESUMED",
+        body: "السلام عليكم متى دوامكم؟",
+      }),
+      { aiClient: mockAiClient, fetchImpl: mockFetch }
+    );
+    assert.equal(resumedTurn.replies.length, 1);
+    assert.equal(aiCalls, 1);
+    const resumedConv = await getInboxConversation("966551112233", { storeSlug: "demo-clinic" });
+    assert.equal(resumedConv?.aiPaused, false);
+  });
+
+  it("enforces strict per-clinic inbox cookie isolation from master /inbox and other clinics", async () => {
+    await recordInboundMessage({
+      phone: "966550000111",
+      customerName: "عميل رَدّك",
+      storeSlug: "raddak-sales",
+      text: "بكم الاشتراك؟",
+    });
+    await recordInboundMessage({
+      phone: "966550000111",
+      customerName: "مراجع العيادة",
+      storeSlug: "demo-clinic",
+      text: "أبغى موعد تبييض",
+    });
+
+    assert.equal(verifyClinicInboxPassword("demo-clinic", CLINIC_PW), true);
+    assert.equal(verifyClinicInboxPassword("demo-clinic", MASTER_PW), false);
+
+    // Login via /api/inbox/auth with slug=demo-clinic sets scoped clinic cookie
+    const loginRes = await authPOST(
+      new NextRequest("http://localhost/api/inbox/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: CLINIC_PW, slug: "demo-clinic" }),
+      })
+    );
+    assert.equal(loginRes.status, 200);
+    const setCookie = loginRes.headers.get("set-cookie") ?? "";
+    assert.ok(setCookie.includes(`${CLINIC_INBOX_COOKIE_NAME}=`));
+    const clinicToken = new RegExp(`${CLINIC_INBOX_COOKIE_NAME}=([^;]+)`).exec(setCookie)![1];
+    assert.equal(verifyClinicInboxSessionToken(clinicToken, "demo-clinic"), true);
+    assert.equal(verifyClinicInboxSessionToken(clinicToken, "darlena"), false);
+
+    const clinicCookieHeader = `${CLINIC_INBOX_COOKIE_NAME}=${clinicToken}`;
+
+    // Clinic cookie can read demo-clinic conversations ONLY
+    const okClinicRes = await listConversationsGET(
+      new NextRequest("http://localhost/api/inbox/conversations?slug=demo-clinic", {
+        headers: { Cookie: clinicCookieHeader },
+      })
+    );
+    assert.equal(okClinicRes.status, 200);
+    const okClinicJson = (await okClinicRes.json()) as {
+      conversations: Array<{ customerName: string }>;
+      readiness?: unknown;
+    };
+    assert.equal(okClinicJson.conversations.length, 1);
+    assert.equal(okClinicJson.conversations[0].customerName, "مراجع العيادة");
+    assert.equal(okClinicJson.readiness, undefined, "Clinic portal must not expose founder readiness");
+
+    // Clinic cookie is strictly blocked from master /inbox, other clinics, and onboarding leads!
+    assert.equal(
+      (
+        await listConversationsGET(
+          new NextRequest("http://localhost/api/inbox/conversations", {
+            headers: { Cookie: clinicCookieHeader },
+          })
+        )
+      ).status,
+      401
+    );
+    assert.equal(
+      (
+        await listConversationsGET(
+          new NextRequest("http://localhost/api/inbox/conversations?slug=darlena", {
+            headers: { Cookie: clinicCookieHeader },
+          })
+        )
+      ).status,
+      401
+    );
+    assert.equal(
+      (
+        await inboxOnboardingGET(
+          new NextRequest("http://localhost/api/inbox/onboarding", {
+            headers: { Cookie: clinicCookieHeader },
+          })
+        )
+      ).status,
+      401
+    );
+
+    // Master founder cookie CAN inspect both master & clinic inboxes
+    const masterCookieHeader = `${INBOX_COOKIE_NAME}=${createInboxSessionToken()}`;
+    const masterViewClinic = await listConversationsGET(
+      new NextRequest("http://localhost/api/inbox/conversations?slug=demo-clinic", {
+        headers: { Cookie: masterCookieHeader },
+      })
+    );
+    assert.equal(masterViewClinic.status, 200);
+    const masterJson = (await masterViewClinic.json()) as {
+      conversations: Array<{ customerName: string }>;
+    };
+    assert.equal(masterJson.conversations[0].customerName, "مراجع العيادة");
   });
 });

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { scheduleBackgroundTask } from "@/lib/backgroundTasks";
 import { logSafe } from "@/lib/safeLog";
 import {
+  extractWhatsAppMessageEchoes,
   extractWhatsAppMessages,
   getWebhookDefaultDependencies,
   handleWhatsAppWebhookPost,
@@ -88,8 +89,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: "Malformed webhook payload" }, { status: 400 });
   }
 
-  const messageCount = extractWhatsAppMessages(parsed.data).length;
-  if (messageCount > 0) {
+  const eventCount =
+    extractWhatsAppMessages(parsed.data).length +
+    extractWhatsAppMessageEchoes(parsed.data).length;
+  if (eventCount > 0) {
     const verifiedSecret = check.secret;
     const baseDeps = getWebhookDefaultDependencies();
     scheduleBackgroundTask(

@@ -6,7 +6,7 @@ const REDIS_TIMEOUT_MS = 3_000;
 const CONVS_INDEX_KEY = "raddak:convs:index";
 
 export type InboxStorageMode = "redis" | "memory";
-export type PausedReason = "manual" | "escalated" | "human_replied" | null;
+export type PausedReason = "manual" | "escalated" | "human_replied" | "coexistence_app" | null;
 export type InboxMessageSender = "customer" | "ai" | "human";
 
 export interface InboxConversation {
@@ -44,6 +44,8 @@ export interface InboxMessage {
 
 export interface InboxStoreOptions {
   fetchImpl?: typeof fetch;
+  /** Optional tenant slug for strict per-clinic data isolation (`raddak-sales` keeps root keys). */
+  storeSlug?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -79,12 +81,25 @@ export function getInboxStorageMode(): InboxStorageMode {
   return getRedisConfig() ? "redis" : "memory";
 }
 
-function convKey(normPhone: string): string {
-  return `raddak:conv:${normPhone}`;
+function normalizeScopeSlug(storeSlug?: string): string {
+  const clean = storeSlug?.trim().toLowerCase() ?? "";
+  return !clean || clean === "raddak-sales" ? "" : clean;
 }
 
-function msgsKey(normPhone: string): string {
-  return `raddak:msgs:${normPhone}`;
+function memKey(normPhone: string, scope: string): string {
+  return scope ? `${scope}::${normPhone}` : normPhone;
+}
+
+function convsIndexKey(scope: string): string {
+  return scope ? `raddak:t:${scope}:convs:index` : CONVS_INDEX_KEY;
+}
+
+function convKey(normPhone: string, scope = ""): string {
+  return scope ? `raddak:t:${scope}:conv:${normPhone}` : `raddak:conv:${normPhone}`;
+}
+
+function msgsKey(normPhone: string, scope = ""): string {
+  return scope ? `raddak:t:${scope}:msgs:${normPhone}` : `raddak:msgs:${normPhone}`;
 }
 
 function dedupKey(waMessageId: string): string {
@@ -232,16 +247,17 @@ export async function getInboxConversation(
 ): Promise<InboxConversation | null> {
   const norm = normalizeWhatsAppPhone(phone);
   if (!norm) return null;
+  const scope = normalizeScopeSlug(options?.storeSlug);
 
   if (getRedisConfig()) {
-    const remote = await redisCommand(["GET", convKey(norm)], options);
+    const remote = await redisCommand(["GET", convKey(norm, scope)], options);
     if (remote.ok) {
       const parsed = safeParseJson<InboxConversation>(remote.result);
       return parsed ? cloneConversation(parsed) : null;
     }
   }
 
-  const mem = memoryConversations.get(norm);
+  const mem = memoryConversations.get(memKey(norm, scope));
   return mem ? cloneConversation(mem) : null;
 }
 
@@ -251,10 +267,11 @@ export async function getInboxMessages(
 ): Promise<InboxMessage[]> {
   const norm = normalizeWhatsAppPhone(phone);
   if (!norm) return [];
+  const scope = normalizeScopeSlug(options?.storeSlug);
 
   if (getRedisConfig()) {
     const remote = await redisCommand(
-      ["LRANGE", msgsKey(norm), -MAX_MESSAGES_PER_CONVERSATION, -1],
+      ["LRANGE", msgsKey(norm, scope), -MAX_MESSAGES_PER_CONVERSATION, -1],
       options
     );
     if (remote.ok && Array.isArray(remote.result)) {
@@ -267,7 +284,7 @@ export async function getInboxMessages(
     }
   }
 
-  const mem = memoryMessages.get(norm) ?? [];
+  const mem = memoryMessages.get(memKey(norm, scope)) ?? [];
   return mem.slice(-MAX_MESSAGES_PER_CONVERSATION).map((m) => ({ ...m }));
 }
 
@@ -287,13 +304,17 @@ export async function listInboxConversations(
   options?: InboxStoreOptions
 ): Promise<InboxConversation[]> {
   const cap = Math.max(1, Math.min(500, Math.floor(limit)));
+  const scope = normalizeScopeSlug(options?.storeSlug);
 
   if (getRedisConfig()) {
-    const indexRes = await redisCommand(["ZREVRANGE", CONVS_INDEX_KEY, 0, cap - 1], options);
+    const indexRes = await redisCommand(["ZREVRANGE", convsIndexKey(scope), 0, cap - 1], options);
     if (indexRes.ok && Array.isArray(indexRes.result)) {
       const phones = indexRes.result.filter((p): p is string => typeof p === "string" && p.length > 0);
       if (phones.length === 0) return [];
-      const mgetRes = await redisCommand(["MGET", ...phones.map(convKey)], options);
+      const mgetRes = await redisCommand(
+        ["MGET", ...phones.map((p) => convKey(p, scope))],
+        options
+      );
       if (mgetRes.ok && Array.isArray(mgetRes.result)) {
         const conversations: InboxConversation[] = [];
         for (const raw of mgetRes.result) {
@@ -307,7 +328,11 @@ export async function listInboxConversations(
     }
   }
 
-  return [...memoryConversations.values()]
+  return [...memoryConversations.entries()]
+    .filter(([key]) =>
+      scope ? key.startsWith(`${scope}::`) : !key.includes("::")
+    )
+    .map(([, conv]) => conv)
     .sort((a, b) => Date.parse(b.lastMessageAt) - Date.parse(a.lastMessageAt))
     .slice(0, cap)
     .map(cloneConversation);
@@ -322,11 +347,12 @@ async function saveConversation(
   options?: InboxStoreOptions
 ): Promise<void> {
   const norm = conversation.phone;
-  memoryConversations.set(norm, cloneConversation(conversation));
+  const scope = normalizeScopeSlug(options?.storeSlug);
+  memoryConversations.set(memKey(norm, scope), cloneConversation(conversation));
 
   if (getRedisConfig()) {
-    await redisCommand(["SET", convKey(norm), JSON.stringify(conversation)], options);
-    await redisCommand(["ZADD", CONVS_INDEX_KEY, epochMs, norm], options);
+    await redisCommand(["SET", convKey(norm, scope), JSON.stringify(conversation)], options);
+    await redisCommand(["ZADD", convsIndexKey(scope), epochMs, norm], options);
   }
 }
 
@@ -335,18 +361,20 @@ async function appendMessage(
   message: InboxMessage,
   options?: InboxStoreOptions
 ): Promise<void> {
-  const existing = memoryMessages.get(normPhone) ?? [];
+  const scope = normalizeScopeSlug(options?.storeSlug);
+  const mk = memKey(normPhone, scope);
+  const existing = memoryMessages.get(mk) ?? [];
   existing.push({ ...message });
   if (existing.length > MAX_MESSAGES_PER_CONVERSATION) {
-    memoryMessages.set(normPhone, existing.slice(-MAX_MESSAGES_PER_CONVERSATION));
+    memoryMessages.set(mk, existing.slice(-MAX_MESSAGES_PER_CONVERSATION));
   } else {
-    memoryMessages.set(normPhone, existing);
+    memoryMessages.set(mk, existing);
   }
 
   if (getRedisConfig()) {
-    await redisCommand(["RPUSH", msgsKey(normPhone), JSON.stringify(message)], options);
+    await redisCommand(["RPUSH", msgsKey(normPhone, scope), JSON.stringify(message)], options);
     await redisCommand(
-      ["LTRIM", msgsKey(normPhone), -MAX_MESSAGES_PER_CONVERSATION, -1],
+      ["LTRIM", msgsKey(normPhone, scope), -MAX_MESSAGES_PER_CONVERSATION, -1],
       options
     );
   }
@@ -376,7 +404,8 @@ export async function recordInboundMessage(
 
   const nowDate = params.now ?? new Date();
   const timestamp = nowDate.toISOString();
-  const existing = await getInboxConversation(normPhone, options);
+  const scopedOpts: InboxStoreOptions = { ...options, storeSlug: options?.storeSlug ?? params.storeSlug };
+  const existing = await getInboxConversation(normPhone, scopedOpts);
   const incomingName = params.customerName?.trim();
 
   const conversation: InboxConversation = {
@@ -404,8 +433,8 @@ export async function recordInboundMessage(
     ...(params.replyTo ? { replyTo: params.replyTo } : {}),
   };
 
-  await appendMessage(normPhone, message, options);
-  await saveConversation(conversation, nowDate.getTime(), options);
+  await appendMessage(normPhone, message, scopedOpts);
+  await saveConversation(conversation, nowDate.getTime(), scopedOpts);
   return { conversation: cloneConversation(conversation), message };
 }
 
@@ -434,7 +463,8 @@ export async function recordOutboundMessage(
 
   const nowDate = params.now ?? new Date();
   const timestamp = nowDate.toISOString();
-  const existing = await getInboxConversation(normPhone, options);
+  const scopedOpts: InboxStoreOptions = { ...options, storeSlug: options?.storeSlug ?? params.storeSlug };
+  const existing = await getInboxConversation(normPhone, scopedOpts);
 
   const shouldPause = params.pauseAi === true || params.handedOff === true;
   const aiPaused = shouldPause ? true : (existing?.aiPaused ?? false);
@@ -468,8 +498,8 @@ export async function recordOutboundMessage(
     ...(params.replyTo ? { replyTo: params.replyTo } : {}),
   };
 
-  await appendMessage(normPhone, message, options);
-  await saveConversation(conversation, nowDate.getTime(), options);
+  await appendMessage(normPhone, message, scopedOpts);
+  await saveConversation(conversation, nowDate.getTime(), scopedOpts);
   return { conversation: cloneConversation(conversation), message };
 }
 
@@ -521,14 +551,15 @@ export async function deleteInboxConversation(
 ): Promise<boolean> {
   const normPhone = normalizeWhatsAppPhone(phone);
   if (!normPhone) return false;
+  const scope = normalizeScopeSlug(options?.storeSlug);
 
   const existing = await getInboxConversation(normPhone, options);
-  memoryConversations.delete(normPhone);
-  memoryMessages.delete(normPhone);
+  memoryConversations.delete(memKey(normPhone, scope));
+  memoryMessages.delete(memKey(normPhone, scope));
 
   if (getRedisConfig()) {
-    await redisCommand(["DEL", convKey(normPhone), msgsKey(normPhone)], options);
-    await redisCommand(["ZREM", CONVS_INDEX_KEY, normPhone], options);
+    await redisCommand(["DEL", convKey(normPhone, scope), msgsKey(normPhone, scope)], options);
+    await redisCommand(["ZREM", convsIndexKey(scope), normPhone], options);
   }
 
   return Boolean(existing);
@@ -550,6 +581,7 @@ export async function setInboxMessageReaction(
   const normPhone = normalizeWhatsAppPhone(params.phone);
   const targetWaId = params.waMessageId.trim();
   if (!normPhone || !targetWaId) return null;
+  const scope = normalizeScopeSlug(options?.storeSlug);
 
   const messages = await getInboxMessages(normPhone, options);
   let targetIndex = -1;
@@ -573,14 +605,14 @@ export async function setInboxMessageReaction(
 
   messages[targetIndex] = updated;
   memoryMessages.set(
-    normPhone,
+    memKey(normPhone, scope),
     messages.map((m) => ({ ...m }))
   );
 
   if (getRedisConfig()) {
     const redisIndex = targetIndex - messages.length;
     await redisCommand(
-      ["LSET", msgsKey(normPhone), redisIndex, JSON.stringify(updated)],
+      ["LSET", msgsKey(normPhone, scope), redisIndex, JSON.stringify(updated)],
       options
     );
   }

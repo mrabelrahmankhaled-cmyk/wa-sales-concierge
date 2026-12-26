@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   buildWhatsAppDelayFallbackReply,
+  clearSessionHistory,
   detachWhatsappUrlPunctuation,
   getSessionTurns,
   isRaddakSalesStore,
@@ -14,6 +15,7 @@ import { resetDedupMemory } from "./dedup";
 import { processClinicOnboardingIntake } from "./onboarding-pipeline";
 import {
   claimWaMessageId,
+  getInboxConversation,
   getInboxMessages,
   isWhatsAppBsuid,
   normalizeWhatsAppPhone,
@@ -21,6 +23,7 @@ import {
   recordOutboundMessage,
   resetInboxMemoryStore,
   setInboxMessageReaction,
+  updateInboxConversationState,
   WA_DEDUP_TTL_SECONDS,
 } from "./inbox-store";
 import { logSafe, safeErrorCode } from "./safeLog";
@@ -131,6 +134,85 @@ function nonEmptyString(value: unknown): string | undefined {
     return String(value);
   }
   return undefined;
+}
+
+export interface ExtractedWhatsAppEcho {
+  id: string;
+  to: string;
+  type: string;
+  textBody?: string;
+  phoneNumberId?: string;
+  reactionTargetId?: string;
+  reactionEmoji?: string;
+}
+
+/**
+ * Extracts Meta WhatsApp Coexistence outbound echoes (`smb_message_echoes` / `message_echoes`)
+ * emitted when clinic reception staff reply directly from the WhatsApp Business mobile app.
+ */
+export function extractWhatsAppMessageEchoes(payload: unknown): ExtractedWhatsAppEcho[] {
+  const root = asRecord(payload);
+  if (!root || !Array.isArray(root.entry)) {
+    return [];
+  }
+
+  const echoes: ExtractedWhatsAppEcho[] = [];
+  for (const rawEntry of root.entry) {
+    const entry = asRecord(rawEntry);
+    if (!entry || !Array.isArray(entry.changes)) continue;
+
+    for (const rawChange of entry.changes) {
+      const change = asRecord(rawChange);
+      const value = change ? asRecord(change.value) : null;
+      if (!value) continue;
+
+      const list = Array.isArray(value.message_echoes)
+        ? value.message_echoes
+        : Array.isArray(value.smb_message_echoes)
+          ? value.smb_message_echoes
+          : null;
+      if (!list) continue;
+
+      const metadata = asRecord(value.metadata);
+      const phoneNumberId = metadata ? nonEmptyString(metadata.phone_number_id) : undefined;
+
+      for (const rawEcho of list) {
+        const echo = asRecord(rawEcho);
+        if (!echo) continue;
+
+        const id = nonEmptyString(echo.id);
+        const toPhone = nonEmptyString(echo.to);
+        const toUserId = nonEmptyString(echo.to_user_id);
+        const to = toPhone ?? toUserId;
+        if (!id || !to) continue;
+
+        const type = nonEmptyString(echo.type) ?? "unknown";
+        const textObj = asRecord(echo.text);
+        const textBody = type === "text" && typeof textObj?.body === "string" ? textObj.body : undefined;
+        const reactionObj = type === "reaction" ? asRecord(echo.reaction) : null;
+        const reactionTargetId = reactionObj ? nonEmptyString(reactionObj.message_id) : undefined;
+        const reactionEmoji =
+          reactionObj && typeof reactionObj.emoji === "string" ? reactionObj.emoji : undefined;
+
+        echoes.push({
+          id,
+          to,
+          type,
+          textBody,
+          phoneNumberId,
+          ...(reactionTargetId ? { reactionTargetId } : {}),
+          ...(reactionEmoji !== undefined ? { reactionEmoji } : {}),
+        });
+      }
+    }
+  }
+  return echoes;
+}
+
+function getCoexistenceAutoResumeMs(): number {
+  const raw = Number(process.env.COEXISTENCE_AUTO_RESUME_HOURS?.trim() || "12");
+  const hours = Number.isFinite(raw) && raw > 0 ? raw : 12;
+  return hours * 60 * 60 * 1000;
 }
 
 /**
@@ -509,11 +591,67 @@ export async function handleWhatsAppWebhookPost(
   const startedAt = Date.now();
   const deadlineAt = startedAt + (deps?.aiBudgetMs ?? WEBHOOK_AI_BUDGET_MS);
   const incomingMessages = extractWhatsAppMessages(payload);
+  const incomingEchoes = extractWhatsAppMessageEchoes(payload);
 
   let processed = 0;
   let duplicatesIgnored = 0;
   let skipped = 0;
   const replies: Array<{ to: string; reply: string; handedOff: boolean }> = [];
+
+  // Process Coexistence echoes (replies sent by clinic reception staff from the mobile app)
+  for (const echo of incomingEchoes) {
+    const tenant = resolveWhatsAppTenant(echo.phoneNumberId);
+    if (!tenant || (deps?.allowedSlug && !deps.allowedSlug(tenant.slug))) {
+      skipped += 1;
+      continue;
+    }
+
+    const redisOpts = deps?.redisFetchImpl ? { fetchImpl: deps.redisFetchImpl } : undefined;
+    const scopedOpts = { ...redisOpts, storeSlug: tenant.slug };
+
+    if (!(await claimWaMessageId(`echo:${echo.id}`, WA_DEDUP_TTL_SECONDS, redisOpts))) {
+      duplicatesIgnored += 1;
+      continue;
+    }
+
+    if (echo.type.trim().toLowerCase() === "reaction" && echo.reactionTargetId) {
+      await setInboxMessageReaction(
+        {
+          phone: echo.to,
+          waMessageId: echo.reactionTargetId,
+          emoji: echo.reactionEmoji ?? "",
+          by: "human",
+        },
+        scopedOpts
+      );
+      processed += 1;
+      continue;
+    }
+
+    const echoText = echo.textBody?.trim() || "[رد من تطبيق واتساب للأعمال]";
+    await recordOutboundMessage(
+      {
+        phone: echo.to,
+        storeSlug: tenant.slug,
+        sender: "human",
+        text: echoText,
+        waMessageId: echo.id,
+        pauseAi: true,
+        pausedReason: "coexistence_app",
+        resetUnread: true,
+        phoneNumberId: tenant.phoneNumberId,
+      },
+      scopedOpts
+    );
+
+    const normTo = normalizeWhatsAppPhone(echo.to) || echo.to;
+    clearSessionHistory(tenant.slug, `wa:${tenant.phoneNumberId}:${normTo}`);
+    processed += 1;
+    logSafe("info", "whatsapp_coexistence_echo", {
+      slug: tenant.slug,
+      status: "ai_paused_by_mobile_app",
+    });
+  }
 
   for (const msg of incomingMessages) {
     const tenant = resolveWhatsAppTenant(msg.phoneNumberId);
@@ -526,6 +664,7 @@ export async function handleWhatsAppWebhookPost(
     }
 
     const redisOpts = deps?.redisFetchImpl ? { fetchImpl: deps.redisFetchImpl } : undefined;
+    const scopedOpts = { ...redisOpts, storeSlug: tenant.slug };
 
     if (!(await claimWaMessageId(msg.id, WA_DEDUP_TTL_SECONDS, redisOpts))) {
       duplicatesIgnored += 1;
@@ -558,7 +697,19 @@ export async function handleWhatsAppWebhookPost(
             : NON_TEXT_INBOX_LABEL;
 
     // Fetch prior history before appending the current message so we can hydrate cold sessions & quote previews.
-    const priorInboxMsgs = await getInboxMessages(msg.from, redisOpts);
+    const priorConv = await getInboxConversation(msg.from, scopedOpts);
+    if (priorConv?.aiPaused && priorConv.pausedReason === "coexistence_app" && !isSilentSystem) {
+      const lastMs = Date.parse(priorConv.lastMessageAt);
+      if (!Number.isNaN(lastMs) && Date.now() - lastMs >= getCoexistenceAutoResumeMs()) {
+        await updateInboxConversationState(msg.from, { aiPaused: false }, scopedOpts);
+        logSafe("info", "whatsapp_coexistence_echo", {
+          slug: tenant.slug,
+          status: "ai_auto_resumed_after_idle",
+        });
+      }
+    }
+
+    const priorInboxMsgs = await getInboxMessages(msg.from, scopedOpts);
     const isNewLead = priorInboxMsgs.length === 0;
     const lastPriorTimestamp =
       priorInboxMsgs.length > 0 ? priorInboxMsgs[priorInboxMsgs.length - 1]?.timestamp : undefined;
@@ -572,7 +723,7 @@ export async function handleWhatsAppWebhookPost(
           emoji: msg.reactionEmoji ?? "",
           by: "customer",
         },
-        redisOpts
+        scopedOpts
       );
       if (updated) {
         logSafe("info", "whatsapp_turn", {
@@ -606,7 +757,7 @@ export async function handleWhatsAppWebhookPost(
             }
           : {}),
       },
-      redisOpts
+      scopedOpts
     );
 
     // Meta system / unsupported events (e.g. OTP error 131051, reactions): log only, never auto-reply.
@@ -681,7 +832,7 @@ export async function handleWhatsAppWebhookPost(
           waMessageId: sendRes.waMessageId,
           phoneNumberId: tenant.phoneNumberId,
         },
-        redisOpts
+        scopedOpts
       );
       replies.push({ to: msg.from, reply, handedOff: false });
       let mediaForwarded = false;
@@ -789,7 +940,7 @@ export async function handleWhatsAppWebhookPost(
         pausedReason: handedOff ? "escalated" : undefined,
         phoneNumberId: tenant.phoneNumberId,
       },
-      redisOpts
+      scopedOpts
     );
     replies.push({ to: msg.from, reply, handedOff });
 

@@ -1,13 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { requireInboxAuth } from "@/lib/inbox-auth";
+import { requireTenantInboxAuth } from "@/lib/inbox-auth";
 import {
   getInboxConversation,
   normalizeWhatsAppPhone,
   setInboxMessageReaction,
 } from "@/lib/inbox-store";
+import { loadStore } from "@/lib/store";
 import { sendWhatsAppReactionMessage } from "@/lib/whatsapp-webhook";
 import { resolveAccessTokenForSlug } from "@/lib/whatsappTenants";
+
+function safeStorePhoneNumberId(slug: string): string | undefined {
+  try {
+    return loadStore(slug).config.whatsappPhoneNumberId;
+  } catch {
+    return undefined;
+  }
+}
 
 export const dynamic = "force-dynamic";
 
@@ -20,8 +29,9 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ phone: string }> }
 ): Promise<NextResponse> {
-  const authError = requireInboxAuth(request);
-  if (authError) return authError;
+  const requestedSlug = request.nextUrl.searchParams.get("slug")?.trim() || undefined;
+  const auth = requireTenantInboxAuth(request, requestedSlug);
+  if ("error" in auth) return auth.error;
 
   const { phone: rawPhone } = await context.params;
   const phone = normalizeWhatsAppPhone(decodeURIComponent(rawPhone));
@@ -44,9 +54,10 @@ export async function POST(
     );
   }
 
-  const existing = await getInboxConversation(phone);
-  const storeSlug =
-    existing?.storeSlug || process.env.DEFAULT_STORE_SLUG?.trim() || "raddak-sales";
+  const scopedOpts = { storeSlug: auth.scopeSlug };
+  const existing = await getInboxConversation(phone, scopedOpts);
+  const storeSlug = auth.scopeSlug;
+  const phoneNumberId = existing?.phoneNumberId || safeStorePhoneNumberId(storeSlug);
   const accessToken = resolveAccessTokenForSlug(storeSlug) ?? undefined;
   const cleanEmoji = parsed.data.emoji.trim();
 
@@ -54,7 +65,7 @@ export async function POST(
     to: phone,
     waMessageId: parsed.data.waMessageId,
     emoji: cleanEmoji,
-    phoneNumberId: existing?.phoneNumberId,
+    phoneNumberId,
     accessToken,
     slug: storeSlug,
   });
@@ -73,12 +84,15 @@ export async function POST(
     );
   }
 
-  const updated = await setInboxMessageReaction({
-    phone,
-    waMessageId: parsed.data.waMessageId,
-    emoji: cleanEmoji,
-    by: "human",
-  });
+  const updated = await setInboxMessageReaction(
+    {
+      phone,
+      waMessageId: parsed.data.waMessageId,
+      emoji: cleanEmoji,
+      by: "human",
+    },
+    scopedOpts
+  );
 
   return NextResponse.json(
     { ok: true, message: updated, emoji: cleanEmoji },

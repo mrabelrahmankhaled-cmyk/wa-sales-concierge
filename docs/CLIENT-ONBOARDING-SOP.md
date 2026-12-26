@@ -150,6 +150,7 @@
   - Verify token: نفس قيمة `WHATSAPP_VERIFY_TOKEN` الموجودة في Vercel
   - اضغط **Verify and save** (لازم ينجح — لو فشل تأكد من قيمة الـ verify token).
 - [ ] **Webhook fields → `messages` → Subscribe** ✅
+- [ ] (إذا اختارت العيادة وضع **Coexistence**): فعّل أيضاً اشتراك **`smb_message_echoes`** حتى يتوقف البوت تلقائياً فور رد موظفة الاستقبال من تطبيق WhatsApp Business على الجوال.
 - [ ] اربط التطبيق بالـ WABA (PowerShell — استخدم `curl.exe` وليس `curl` لأن الأخير اسم مستعار في PowerShell):
   ```powershell
   curl.exe -X POST "https://graph.facebook.com/v27.0/<WABA_ID>/subscribed_apps" -H "Authorization: Bearer <PERMANENT_TOKEN>"
@@ -233,6 +234,8 @@
 
 - [ ] ⚠️ `WA_APP_SECRET_<SLUG_UPPER>` **إلزامي** لكل عيادة تستخدم تطبيق Meta الخاص بها (العملاء الأوائل). بدونه يُرفض توقيع رسائلها بـ `401`، وفي الإنتاج بدون أي secret متاح يرجع `500` (fail-closed).
 - [ ] اختياري: `BOOKING_NOTIFY_EMAIL_<SLUG_UPPER>` (قناة Resend بديلة — تحتاج `RESEND_API_KEY` و `BOOKING_EMAIL_FROM` بدومين موثّق).
+- [ ] اختياري (لبوابة استقبال معزولة للعيادة على `https://raddak.app/inbox/<slug>`): أضف `INBOX_PASSWORD_<SLUG_UPPER>` بكلمة مرور مستقلة لموظفي استقبال العيادة فقط (لا يمكنهم رؤية محادثات رَدّك أو أي عيادة أخرى).
+- [ ] اختياري (لوضع Coexistence): `COEXISTENCE_AUTO_RESUME_HOURS` (الافتراضي `12` ساعة هدوء قبل استئناف الرد الذكي تلقائياً بعد تدخل موظفة الاستقبال من الجوال).
 - [ ] **Deployments → آخر Production deployment → ⋯ → Redeploy** (متغيرات البيئة لا تُطبّق إلا بعد إعادة النشر).
 - [ ] تأكد إن النشر **Ready** ✅.
 

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { clearSessionHistory } from "@/lib/agent";
-import { requireInboxAuth } from "@/lib/inbox-auth";
+import { requireTenantInboxAuth } from "@/lib/inbox-auth";
 import {
   deleteInboxConversation,
   getInboxConversation,
@@ -24,8 +24,9 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ phone: string }> }
 ): Promise<NextResponse> {
-  const authError = requireInboxAuth(request);
-  if (authError) return authError;
+  const requestedSlug = request.nextUrl.searchParams.get("slug")?.trim() || undefined;
+  const auth = requireTenantInboxAuth(request, requestedSlug);
+  if ("error" in auth) return auth.error;
 
   const { phone: rawPhone } = await context.params;
   const phone = normalizeWhatsAppPhone(decodeURIComponent(rawPhone));
@@ -33,14 +34,15 @@ export async function GET(
     return NextResponse.json({ ok: false, error: "رقم الهاتف غير صالح." }, { status: 400 });
   }
 
-  const detail = await getInboxConversationDetail(phone);
+  const scopedOpts = { storeSlug: auth.scopeSlug };
+  const detail = await getInboxConversationDetail(phone, scopedOpts);
   if (!detail.conversation) {
     return NextResponse.json({ ok: false, error: "المحادثة غير موجودة." }, { status: 404 });
   }
 
   let conversation = detail.conversation;
   if (conversation.unreadCount > 0) {
-    const updated = await updateInboxConversationState(phone, { markRead: true });
+    const updated = await updateInboxConversationState(phone, { markRead: true }, scopedOpts);
     if (updated) conversation = updated;
   }
 
@@ -62,8 +64,9 @@ export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ phone: string }> }
 ): Promise<NextResponse> {
-  const authError = requireInboxAuth(request);
-  if (authError) return authError;
+  const requestedSlug = request.nextUrl.searchParams.get("slug")?.trim() || undefined;
+  const auth = requireTenantInboxAuth(request, requestedSlug);
+  if ("error" in auth) return auth.error;
 
   const { phone: rawPhone } = await context.params;
   const phone = normalizeWhatsAppPhone(decodeURIComponent(rawPhone));
@@ -83,7 +86,9 @@ export async function PATCH(
     return NextResponse.json({ ok: false, error: "بيانات التحديث غير صالحة." }, { status: 400 });
   }
 
-  const conversation = await updateInboxConversationState(phone, parsed.data);
+  const conversation = await updateInboxConversationState(phone, parsed.data, {
+    storeSlug: auth.scopeSlug,
+  });
   if (!conversation) {
     return NextResponse.json({ ok: false, error: "المحادثة غير موجودة." }, { status: 404 });
   }
@@ -98,8 +103,9 @@ export async function DELETE(
   request: NextRequest,
   context: { params: Promise<{ phone: string }> }
 ): Promise<NextResponse> {
-  const authError = requireInboxAuth(request);
-  if (authError) return authError;
+  const requestedSlug = request.nextUrl.searchParams.get("slug")?.trim() || undefined;
+  const auth = requireTenantInboxAuth(request, requestedSlug);
+  if ("error" in auth) return auth.error;
 
   const { phone: rawPhone } = await context.params;
   const phone = normalizeWhatsAppPhone(decodeURIComponent(rawPhone));
@@ -107,7 +113,8 @@ export async function DELETE(
     return NextResponse.json({ ok: false, error: "رقم الهاتف غير صالح." }, { status: 400 });
   }
 
-  const existing = await getInboxConversation(phone);
+  const scopedOpts = { storeSlug: auth.scopeSlug };
+  const existing = await getInboxConversation(phone, scopedOpts);
   if (!existing) {
     return NextResponse.json({ ok: false, error: "المحادثة غير موجودة." }, { status: 404 });
   }
@@ -116,7 +123,7 @@ export async function DELETE(
     clearSessionHistory(existing.storeSlug, `wa:${existing.phoneNumberId}:${phone}`);
   }
 
-  const deleted = await deleteInboxConversation(phone);
+  const deleted = await deleteInboxConversation(phone, scopedOpts);
   if (!deleted) {
     return NextResponse.json({ ok: false, error: "المحادثة غير موجودة." }, { status: 404 });
   }

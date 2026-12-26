@@ -69,6 +69,8 @@ function playIncomingChime(): void {
 interface InboxClientProps {
   initialAuthenticated: boolean;
   passwordConfigured: boolean;
+  tenantSlug?: string;
+  tenantDisplayName?: string;
 }
 
 const POLL_INTERVAL_MS = 4000;
@@ -141,6 +143,8 @@ function describePausedReason(reason: PausedReason): string {
       return "تم التحويل بطلب العميل";
     case "human_replied":
       return "متوقف بعد رد بشري";
+    case "coexistence_app":
+      return "متوقف تلقائياً (رد من جوال العيادة)";
     case "manual":
       return "متوقف يدوياً";
     default:
@@ -196,7 +200,16 @@ function renderMessageText(text: string): React.ReactNode {
 export default function InboxClient({
   initialAuthenticated,
   passwordConfigured,
+  tenantSlug,
+  tenantDisplayName,
 }: InboxClientProps) {
+  const isClinicPortal = Boolean(tenantSlug && tenantSlug !== "raddak-sales");
+  const baseInboxPath = isClinicPortal ? `/inbox/${encodeURIComponent(tenantSlug!)}` : "/inbox";
+  const slugQuery = isClinicPortal ? `?slug=${encodeURIComponent(tenantSlug!)}` : "";
+  const portalTitle = isClinicPortal
+    ? `صندوق استقبال ${tenantDisplayName || tenantSlug}`
+    : "صندوق محادثات رَدّك";
+
   const [authenticated, setAuthenticated] = useState(initialAuthenticated);
   const [passwordInput, setPasswordInput] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
@@ -264,7 +277,7 @@ export default function InboxClient({
       try {
         const currentUrlPhone =
           new URLSearchParams(window.location.search).get("phone")?.trim() || null;
-        const nextUrl = `/inbox?phone=${encodeURIComponent(cleanPhone)}`;
+        const nextUrl = `${baseInboxPath}?phone=${encodeURIComponent(cleanPhone)}`;
         if (currentUrlPhone) {
           if (currentUrlPhone !== cleanPhone) {
             window.history.replaceState(
@@ -293,7 +306,7 @@ export default function InboxClient({
         // ignore scroll errors
       }
     }
-  }, []);
+  }, [baseInboxPath]);
 
   const closeConversationToList = useCallback(() => {
     setSelectedPhone(null);
@@ -310,7 +323,7 @@ export default function InboxClient({
             window.history.replaceState(
               { ...(window.history.state ?? {}), raddakView: "list", phone: null },
               "",
-              "/inbox"
+              baseInboxPath
             );
           }
         }
@@ -318,12 +331,12 @@ export default function InboxClient({
         // ignore History API errors
       }
     }
-  }, []);
+  }, [baseInboxPath]);
 
   const fetchConversations = useCallback(async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setListLoading(true);
     try {
-      const res = await fetch("/api/inbox/conversations", { cache: "no-store" });
+      const res = await fetch(`/api/inbox/conversations${slugQuery}`, { cache: "no-store" });
       if (res.status === 401) {
         setAuthenticated(false);
         return;
@@ -425,12 +438,12 @@ export default function InboxClient({
     } finally {
       if (!opts?.silent) setListLoading(false);
     }
-  }, [openConversation]);
+  }, [openConversation, slugQuery]);
 
   const fetchThread = useCallback(async (phone: string, opts?: { silent?: boolean }) => {
     if (!opts?.silent) setThreadLoading(true);
     try {
-      const res = await fetch(`/api/inbox/conversations/${encodeURIComponent(phone)}`, {
+      const res = await fetch(`/api/inbox/conversations/${encodeURIComponent(phone)}${slugQuery}`, {
         cache: "no-store",
       });
       if (res.status === 401) {
@@ -453,9 +466,10 @@ export default function InboxClient({
     } finally {
       if (!opts?.silent) setThreadLoading(false);
     }
-  }, []);
+  }, [slugQuery]);
 
   const fetchOnboardingRecords = useCallback(async (opts?: { silent?: boolean }) => {
+    if (isClinicPortal) return;
     if (!opts?.silent) setOnboardLoading(true);
     try {
       const res = await fetch("/api/inbox/onboarding", { cache: "no-store" });
@@ -488,17 +502,17 @@ export default function InboxClient({
     }
     try {
       const params = new URLSearchParams(window.location.search);
-      if (params.get("tab") === "onboard") {
+      if (!isClinicPortal && params.get("tab") === "onboard") {
         setOnboardModalOpen(true);
       }
       const phoneParam = params.get("phone")?.trim();
       if (phoneParam) {
         pendingDeepLinkPhoneRef.current = phoneParam;
-        // Rewrite the base entry to /inbox so opening the deep-linked thread pushes above the list.
+        // Rewrite the base entry to the list route so opening the deep-linked thread pushes above the list.
         window.history.replaceState(
           { ...(window.history.state ?? {}), raddakView: "list", phone: null },
           "",
-          "/inbox"
+          baseInboxPath
         );
       }
     } catch {
@@ -639,7 +653,7 @@ export default function InboxClient({
 
   useEffect(() => {
     const unread = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
-    document.title = unread > 0 ? `(${unread}) صندوق محادثات رَدّك` : "صندوق محادثات رَدّك";
+    document.title = unread > 0 ? `(${unread}) ${portalTitle}` : portalTitle;
     const nav = window.navigator as Navigator & {
       setAppBadge?: (count?: number) => Promise<void>;
       clearAppBadge?: () => Promise<void>;
@@ -725,7 +739,10 @@ export default function InboxClient({
       const res = await fetch("/api/inbox/auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: passwordInput }),
+        body: JSON.stringify({
+          password: passwordInput,
+          ...(isClinicPortal ? { slug: tenantSlug } : {}),
+        }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
@@ -742,7 +759,7 @@ export default function InboxClient({
   }
 
   async function handleLogout() {
-    await fetch("/api/inbox/auth", { method: "DELETE" }).catch(() => undefined);
+    await fetch(`/api/inbox/auth${slugQuery}`, { method: "DELETE" }).catch(() => undefined);
     setAuthenticated(false);
     closeConversationToList();
     setActiveConversation(null);
@@ -758,7 +775,7 @@ export default function InboxClient({
     setActionSuccess(null);
     try {
       const res = await fetch(
-        `/api/inbox/conversations/${encodeURIComponent(activeConversation.phone)}`,
+        `/api/inbox/conversations/${encodeURIComponent(activeConversation.phone)}${slugQuery}`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -800,7 +817,7 @@ export default function InboxClient({
     setActionSuccess(null);
     try {
       const res = await fetch(
-        `/api/inbox/conversations/${encodeURIComponent(targetPhone)}`,
+        `/api/inbox/conversations/${encodeURIComponent(targetPhone)}${slugQuery}`,
         { method: "DELETE" }
       );
       if (res.status === 401) {
@@ -833,7 +850,7 @@ export default function InboxClient({
     setActionError(null);
     try {
       const res = await fetch(
-        `/api/inbox/conversations/${encodeURIComponent(targetPhone)}/react`,
+        `/api/inbox/conversations/${encodeURIComponent(targetPhone)}/react${slugQuery}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -902,7 +919,7 @@ export default function InboxClient({
     setActionSuccess(null);
     try {
       const res = await fetch(
-        `/api/inbox/conversations/${encodeURIComponent(targetPhone)}/reply`,
+        `/api/inbox/conversations/${encodeURIComponent(targetPhone)}/reply${slugQuery}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -959,15 +976,17 @@ export default function InboxClient({
         <div className="w-full max-w-sm rounded-2xl border border-[#C9A44C]/40 bg-[#063B2C]/80 p-6 sm:p-8 shadow-2xl text-white">
           <div className="flex flex-col items-center text-center">
             <BrandMark size={48} />
-            <h1 className="mt-4 text-xl font-bold text-white">صندوق محادثات رَدّك</h1>
+            <h1 className="mt-4 text-xl font-bold text-white">{portalTitle}</h1>
             <p className="mt-1.5 text-sm text-white/75 leading-relaxed">
-              متابعة محادثات واتساب والتدخل البشري الفوري
+              {isClinicPortal
+                ? "بوابة استقبال العيادة — مدعوم من رَدّك"
+                : "متابعة محادثات واتساب والتدخل البشري الفوري"}
             </p>
           </div>
 
           {!passwordConfigured && (
             <div className="mt-5 rounded-xl border border-[#C9A44C]/60 bg-[#C9A44C]/15 px-3.5 py-2.5 text-xs text-[#E5CC8C] leading-relaxed">
-              لم يتم ضبط <span dir="ltr" className="font-mono">INBOX_PASSWORD</span> في متغيرات البيئة بعد.
+              لم يتم ضبط كلمة مرور هذا الصندوق في متغيرات البيئة بعد.
             </div>
           )}
 
@@ -1120,7 +1139,7 @@ export default function InboxClient({
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-sm sm:text-base font-bold truncate">صندوق محادثات رَدّك</h1>
+                <h1 className="text-sm sm:text-base font-bold truncate">{portalTitle}</h1>
                 {totalUnread > 0 && (
                   <span className="shrink-0 rounded-full bg-[#C9A44C] text-[#04251C] px-2 py-0.5 text-[10px] font-bold whitespace-nowrap">
                     {totalUnread} غير مقروءة
@@ -1179,28 +1198,32 @@ export default function InboxClient({
             >
               {soundEnabled ? "🔔 الصوت" : "🔕 صامت"}
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setOnboardModalOpen(true);
-                void fetchOnboardingRecords();
-              }}
-              className="rounded-lg border border-[#C9A44C]/60 bg-[#063B2C] hover:bg-[#084d3a] px-2.5 py-1.5 text-[11px] font-semibold text-[#E5CC8C] transition cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
-            >
-              <span>📋 طلبات التفعيل</span>
-              {onboardRecords.length > 0 && (
-                <span className="rounded-full bg-[#C9A44C] text-[#04251C] px-1.5 text-[10px] font-bold">
-                  {onboardRecords.length}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSetupBannerOpen((v) => !v)}
-              className="rounded-lg border border-[#C9A44C]/50 bg-[#063B2C] hover:bg-[#084d3a] px-2.5 py-1.5 text-[11px] font-medium text-[#E5CC8C] transition cursor-pointer whitespace-nowrap"
-            >
-              حالة الربط ({readyCount}/{readinessItems.length || 6})
-            </button>
+            {!isClinicPortal && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnboardModalOpen(true);
+                    void fetchOnboardingRecords();
+                  }}
+                  className="rounded-lg border border-[#C9A44C]/60 bg-[#063B2C] hover:bg-[#084d3a] px-2.5 py-1.5 text-[11px] font-semibold text-[#E5CC8C] transition cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
+                >
+                  <span>📋 طلبات التفعيل</span>
+                  {onboardRecords.length > 0 && (
+                    <span className="rounded-full bg-[#C9A44C] text-[#04251C] px-1.5 text-[10px] font-bold">
+                      {onboardRecords.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSetupBannerOpen((v) => !v)}
+                  className="rounded-lg border border-[#C9A44C]/50 bg-[#063B2C] hover:bg-[#084d3a] px-2.5 py-1.5 text-[11px] font-medium text-[#E5CC8C] transition cursor-pointer whitespace-nowrap"
+                >
+                  حالة الربط ({readyCount}/{readinessItems.length || 6})
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => {
