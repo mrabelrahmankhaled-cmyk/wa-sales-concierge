@@ -15,6 +15,9 @@ export const metadata: Metadata = {
   alternates: { canonical: "/" },
   verification: {
     google: "7X-4GDfykVxQOhfg_dZx8Qs7MSaaBwVsfWSeWxwjx7k",
+    other: {
+      "facebook-domain-verification": "uin83es2pbi2t9plgd0wgtw9bmudaa",
+    },
   },
   openGraph: {
     title: ROOT_TITLE,

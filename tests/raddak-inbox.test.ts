@@ -42,6 +42,7 @@ import {
 } from "../src/lib/inbox-store";
 import { loadStore, searchProducts } from "../src/lib/store";
 import { getMetaActivationChecklist } from "../src/lib/clinicOnboarding";
+import { isMetaPixelAllowedPath } from "../src/components/TrackingScripts";
 import {
   handleWhatsAppWebhookPost,
   resetWebhookDeduplication,
@@ -2180,5 +2181,31 @@ describe("20. Managed Price Updates, Tailored Meta Activation Checklist & Meta B
     ]) {
       assert.ok(prompt.includes(expected), `raddak-sales prompt missing: ${expected}`);
     }
+  });
+});
+
+describe("21. Meta Pixel B2B Compliance, autoConfig Disable & Patient-Demo Route Isolation", () => {
+  it("allows Meta Pixel only on B2B public routes and blocks patient/store demos and private inboxes", () => {
+    assert.equal(isMetaPixelAllowedPath("/"), true);
+    assert.equal(isMetaPixelAllowedPath("/onboard"), true);
+    assert.equal(isMetaPixelAllowedPath("/demo/raddak-sales"), true);
+    assert.equal(isMetaPixelAllowedPath("/privacy"), true);
+
+    assert.equal(isMetaPixelAllowedPath("/demo/demo-clinic"), false);
+    assert.equal(isMetaPixelAllowedPath("/demo/darlena"), false);
+    assert.equal(isMetaPixelAllowedPath("/inbox"), false);
+    assert.equal(isMetaPixelAllowedPath("/inbox/demo-clinic"), false);
+    assert.equal(isMetaPixelAllowedPath("/api/webhook/whatsapp"), false);
+  });
+
+  it("disables automatic Meta Pixel DOM/microdata scraping and pushState hooking", () => {
+    const src = fs.readFileSync(
+      path.join(process.cwd(), "src", "components", "TrackingScripts.tsx"),
+      "utf8"
+    );
+    assert.ok(src.includes("fbq('set', 'autoConfig', false,"));
+    assert.ok(src.includes("fbq.disablePushState = true;"));
+    assert.ok(src.includes("raddak_b2b_whatsapp_contact"));
+    assert.ok(src.includes("raddak_b2b_lead"));
   });
 });

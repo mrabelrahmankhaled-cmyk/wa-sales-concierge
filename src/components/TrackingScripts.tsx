@@ -16,12 +16,31 @@ const GA_MEASUREMENT_ID =
   /^G-[A-Z0-9]{4,20}$/i.test(RAW_GA_ID) && !/^G-X+$/i.test(RAW_GA_ID) ? RAW_GA_ID : "";
 const META_PIXEL_ID = /^\d{8,24}$/.test(RAW_PIXEL_ID) ? RAW_PIXEL_ID : "";
 
+/**
+ * Restricts Meta Pixel strictly to B2B software marketing routes.
+ * Blocks private inbox routes, API routes, and patient/store simulation demos
+ * (e.g. /demo/demo-clinic, /demo/darlena) so Meta's automated health scanner
+ * never sees simulated patient-booking UI text.
+ */
+export function isMetaPixelAllowedPath(pathname: string | null | undefined): boolean {
+  const p = (pathname || "/").trim() || "/";
+  if (p.startsWith("/inbox") || p.startsWith("/api")) return false;
+  if (p === "/demo" || p.startsWith("/demo/")) {
+    return p === "/demo/raddak-sales" || p.startsWith("/demo/raddak-sales/");
+  }
+  return true;
+}
+
 export function trackLeadEvent(source?: string): void {
   if (typeof window === "undefined") return;
   const w = window as WindowWithTrackers;
-  if (META_PIXEL_ID && typeof w.fbq === "function") {
+  if (META_PIXEL_ID && typeof w.fbq === "function" && isMetaPixelAllowedPath(window.location.pathname)) {
+    const contentName =
+      source === "onboard_form_submit" || source === "onboard_whatsapp_send"
+        ? source
+        : "raddak_b2b_lead";
     w.fbq("track", "Lead", {
-      content_name: source ?? "raddak_lead",
+      content_name: contentName,
       currency: "SAR",
       value: 490,
     });
@@ -39,9 +58,9 @@ export function trackLeadEvent(source?: string): void {
 export function trackContactEvent(source?: string): void {
   if (typeof window === "undefined") return;
   const w = window as WindowWithTrackers;
-  if (META_PIXEL_ID && typeof w.fbq === "function") {
+  if (META_PIXEL_ID && typeof w.fbq === "function" && isMetaPixelAllowedPath(window.location.pathname)) {
     w.fbq("track", "Contact", {
-      content_name: source ?? "whatsapp_click",
+      content_name: "raddak_b2b_whatsapp_contact",
     });
   }
   if (GA_MEASUREMENT_ID && typeof w.gtag === "function") {
@@ -55,30 +74,41 @@ export function trackContactEvent(source?: string): void {
 export default function TrackingScripts() {
   const pathname = usePathname();
   const isPrivateInbox = Boolean(pathname?.startsWith("/inbox"));
+  const allowGa = Boolean(GA_MEASUREMENT_ID) && !isPrivateInbox;
+  const allowMetaPixel = Boolean(META_PIXEL_ID) && isMetaPixelAllowedPath(pathname);
   const initialPathSentRef = useRef(false);
+  const metaPixelBootstrappedRef = useRef(false);
   const onboardLeadFiredRef = useRef(false);
 
   // Track client-side route transitions without touching useSearchParams()
   useEffect(() => {
-    if (isPrivateInbox || (!GA_MEASUREMENT_ID && !META_PIXEL_ID)) return;
-    if (!initialPathSentRef.current) {
-      initialPathSentRef.current = true;
-      return;
-    }
+    if (isPrivateInbox || (!allowGa && !allowMetaPixel)) return;
 
     const w = window as WindowWithTrackers;
     const pagePath = `${pathname || "/"}${window.location.search || ""}`;
-    if (GA_MEASUREMENT_ID && typeof w.gtag === "function") {
+
+    if (!initialPathSentRef.current) {
+      initialPathSentRef.current = true;
+      if (allowMetaPixel) metaPixelBootstrappedRef.current = true;
+      return;
+    }
+
+    if (allowGa && typeof w.gtag === "function") {
       w.gtag("config", GA_MEASUREMENT_ID, { page_path: pagePath });
     }
-    if (META_PIXEL_ID && typeof w.fbq === "function") {
-      w.fbq("track", "PageView");
+    if (allowMetaPixel) {
+      if (!metaPixelBootstrappedRef.current) {
+        // Inline bootstrap Script fires initial PageView on first allowed mount
+        metaPixelBootstrappedRef.current = true;
+      } else if (typeof w.fbq === "function") {
+        w.fbq("track", "PageView");
+      }
     }
-  }, [pathname, isPrivateInbox]);
+  }, [pathname, isPrivateInbox, allowGa, allowMetaPixel]);
 
   // Zero-touch delegated conversion listeners (WhatsApp CTAs + validated /onboard submission)
   useEffect(() => {
-    if (isPrivateInbox || (!GA_MEASUREMENT_ID && !META_PIXEL_ID)) return;
+    if (isPrivateInbox || (!allowGa && !allowMetaPixel)) return;
 
     const onClick = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
@@ -108,15 +138,15 @@ export default function TrackingScripts() {
       document.removeEventListener("click", onClick);
       document.removeEventListener("submit", onSubmit);
     };
-  }, [pathname, isPrivateInbox]);
+  }, [pathname, isPrivateInbox, allowGa, allowMetaPixel]);
 
-  if (isPrivateInbox || (!GA_MEASUREMENT_ID && !META_PIXEL_ID)) {
+  if (isPrivateInbox || (!allowGa && !allowMetaPixel)) {
     return null;
   }
 
   return (
     <>
-      {GA_MEASUREMENT_ID && (
+      {allowGa && (
         <>
           <Script
             src={`https://www.googletagmanager.com/gtag/js?id=${GA_MEASUREMENT_ID}`}
@@ -132,7 +162,7 @@ gtag('config', '${GA_MEASUREMENT_ID}');`}
         </>
       )}
 
-      {META_PIXEL_ID && (
+      {allowMetaPixel && (
         <Script id="raddak-meta-pixel-init" strategy="afterInteractive">
           {`!function(f,b,e,v,n,t,s)
 {if(f.fbq)return;n=f.fbq=function(){n.callMethod?
@@ -142,6 +172,8 @@ n.queue=[];t=b.createElement(e);t.async=!0;
 t.src=v;s=b.getElementsByTagName(e)[0];
 s.parentNode.insertBefore(t,s)}(window, document,'script',
 'https://connect.facebook.net/en_US/fbevents.js');
+fbq.disablePushState = true;
+fbq('set', 'autoConfig', false, '${META_PIXEL_ID}');
 fbq('init', '${META_PIXEL_ID}');
 fbq('track', 'PageView');`}
         </Script>
