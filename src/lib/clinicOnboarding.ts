@@ -533,3 +533,56 @@ export function formatOnboardingAgentPrompt(input: ClinicOnboardingSubmission): 
     buildOnboardingSummaryText(input),
   ].join("\n");
 }
+
+export const DEFAULT_RADDAK_META_ADMIN_EMAIL = "mohamedboody730@gmail.com";
+
+export interface MetaActivationChecklist {
+  mode: WhatsAppMode;
+  modeBadge: string;
+  title: string;
+  subtitle: string;
+  metaAdminEmail: string;
+  steps: string[];
+  billingNote: string;
+  updatesNote: string;
+}
+
+/**
+ * Tailored post-trial official WhatsApp activation checklist, Meta billing ownership
+ * transparency, and managed price/offer updates note for Raddak clinic onboarding.
+ */
+export function getMetaActivationChecklist(
+  mode: WhatsAppMode,
+  metaAdminEmail?: string
+): MetaActivationChecklist {
+  const email = metaAdminEmail?.trim() || DEFAULT_RADDAK_META_ADMIN_EMAIL;
+  const isCoexistence = mode === "coexistence";
+
+  const steps = isCoexistence
+    ? [
+        "حافظة أعمال ميتا (Meta Business Portfolio) باسم العيادة وتحت ملكيتها، مع إضافة بطاقة الدفع الخاصة بالعيادة داخل إعدادات فوترة ميتا.",
+        "إبقاء رقم العيادة الرسمي مفعّلاً على تطبيق WhatsApp Business في جوال الاستقبال الأساسي (مع فتح التطبيق مرة كل 13 يوماً على الأقل حسب سياسة ميتا).",
+        `عند التفعيل الرسمي بعد اعتماد النسخة التجريبية: دعوة مهندس الربط في رَدّك كـ Admin في حافظة أعمال ميتا على الإيميل ${email} (أو إتمام الربط معاً في جلسة مشاركة شاشة لمدة 15 دقيقة حسب راحة العيادة).`,
+      ]
+    : [
+        "شريحة جوال سعودية جديدة جاهزة لاستقبال كود التفعيل (SMS أو مكالمة)، غير مفعّلة على تطبيق واتساب في الجوال (أو حذف حسابها من التطبيق قبل الربط مباشرة).",
+        "حافظة أعمال ميتا (Meta Business Portfolio) باسم العيادة وتحت ملكيتها + إضافة بطاقة الدفع الخاصة بالعيادة في فوترة ميتا + شعار العيادة الرسمي (Logo) بدقة واضحة.",
+        `عند التفعيل الرسمي بعد اعتماد النسخة التجريبية: دعوة مهندس الربط في رَدّك كـ Admin في حافظة أعمال ميتا على الإيميل ${email} (أو إتمام الربط معاً في جلسة مشاركة شاشة لمدة 15 دقيقة حسب راحة العيادة).`,
+      ];
+
+  return {
+    mode,
+    modeBadge: isCoexistence
+      ? "ربط رقم العيادة الحالي (Coexistence)"
+      : "شريحة جديدة مخصصة للمساعد",
+    title: "خطوات ومتطلبات الربط الرسمي على واتساب (بعد اعتماد النسخة التجريبية)",
+    subtitle:
+      "لا يلزم تجهيز أيٍّ من هذه المتطلبات الآن للحصول على النسخة التجريبية المجانية — نحتاجها فقط عند التفعيل الرسمي بعد تجربتكم واعتمادكم.",
+    metaAdminEmail: email,
+    steps,
+    billingNote:
+      "شفافية فوترة ميتا: حساب ميتا وبطاقة الدفع يكونان باسم العيادة وتحت ملكيتها الكاملة؛ الردود التلقائية على رسائل واستفسارات المراجعين الواردة (خلال نافذة 24 ساعة) مجانية من ميتا، بينما المحادثات أو الحملات التي يبدأها النشاط التجاري نفسه خارج نافذة الـ 24 ساعة تُحتسب برسوم ميتا الرسمية مباشرة على حساب ميتا الخاص بالعيادة بدون أي عمولة من رَدّك.",
+    updatesNote:
+      "تحديث الأسعار والعروض لاحقاً: مجاني ومُدار بالكامل ضمن الاشتراك — في أي وقت ترسلون التعديل أو قائمة الأسعار المحدّثة عبر واتساب لفريق رَدّك ويُحدَّث خلال نفس يوم العمل، مع إيقاف تلقائي للعروض المؤقتة فور انتهاء تاريخها.",
+  };
+}

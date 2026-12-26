@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import ClinicOnboardingForm from "@/components/ClinicOnboardingForm";
 import { plexArabic } from "@/components/landing/fonts";
+import { DEFAULT_RADDAK_META_ADMIN_EMAIL } from "@/lib/clinicOnboarding";
 
 const TITLE = "استمارة تفعيل العيادة والتجربة المجانية | رَدّك";
 const DESCRIPTION =
@@ -49,6 +50,10 @@ export default async function OnboardPage({
           process.env.NEXT_PUBLIC_RADDAK_ONBOARD_WHATSAPP ||
           process.env.NEXT_PUBLIC_RAHB_ONBOARD_WHATSAPP ||
           "966594149566"
+        }
+        metaAdminEmail={
+          process.env.NEXT_PUBLIC_RADDAK_META_ADMIN_EMAIL?.trim() ||
+          DEFAULT_RADDAK_META_ADMIN_EMAIL
         }
       />
     </div>

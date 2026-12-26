@@ -41,6 +41,7 @@ import {
   WA_DEDUP_TTL_SECONDS,
 } from "../src/lib/inbox-store";
 import { loadStore, searchProducts } from "../src/lib/store";
+import { getMetaActivationChecklist } from "../src/lib/clinicOnboarding";
 import {
   handleWhatsAppWebhookPost,
   resetWebhookDeduplication,
@@ -291,7 +292,7 @@ describe("11. Raddak B2B Sales Profile (raddak-sales)", () => {
     assert.ok(serialized.includes("890"));
     assert.ok(serialized.includes("1,500"));
     assert.ok(serialized.includes("3,000"));
-    assert.ok(serialized.includes("1,000"));
+    assert.ok(serialized.includes("حساب ميتا الخاص بالعيادة"));
     assert.ok(serialized.includes("24 ساعة"));
     assert.ok(serialized.includes("https://raddak.app/onboard"));
 
@@ -306,7 +307,7 @@ describe("11. Raddak B2B Sales Profile (raddak-sales)", () => {
       "لأول 5 عيادات فقط",
       "1,500 ريال",
       "3,000 رد ذكي شهرياً",
-      "1,000 رد خدمة شهرياً مجاناً من ميتا",
+      "المحادثات أو الحملات التي يبدأها النشاط التجاري نفسه",
       "https://raddak.app/onboard",
       "سؤال تأهيلي واحد فقط",
       "قبل أي دفع",
@@ -2134,5 +2135,50 @@ describe("19. Official Clinic Number Coexistence (smb_message_echoes) & Multi-Te
       conversations: Array<{ customerName: string }>;
     };
     assert.equal(masterJson.conversations[0].customerName, "مراجع العيادة");
+  });
+});
+
+describe("20. Managed Price Updates, Tailored Meta Activation Checklist & Meta Billing Transparency", () => {
+  it("builds tailored post-trial Meta activation checklist for coexistence mode", () => {
+    const checklist = getMetaActivationChecklist("coexistence");
+    assert.equal(checklist.mode, "coexistence");
+    assert.equal(checklist.metaAdminEmail, "mohamedboody730@gmail.com");
+    const joinedSteps = checklist.steps.join(" ");
+    assert.ok(joinedSteps.includes("WhatsApp Business"));
+    assert.ok(joinedSteps.includes("13 يوماً"));
+    assert.ok(joinedSteps.includes("mohamedboody730@gmail.com"));
+    assert.ok(joinedSteps.includes("15 دقيقة"));
+    assert.ok(checklist.billingNote.includes("المحادثات أو الحملات التي يبدأها النشاط التجاري نفسه"));
+    assert.ok(checklist.billingNote.includes("حساب ميتا الخاص بالعيادة"));
+    assert.ok(checklist.updatesNote.includes("نفس يوم العمل"));
+    assert.ok(checklist.updatesNote.includes("إيقاف تلقائي للعروض المؤقتة"));
+  });
+
+  it("builds tailored checklist for new_sim mode and respects custom Meta admin email", () => {
+    const checklist = getMetaActivationChecklist("new_sim", "ops@raddak.app");
+    assert.equal(checklist.mode, "new_sim");
+    assert.equal(checklist.metaAdminEmail, "ops@raddak.app");
+    const joinedSteps = checklist.steps.join(" ");
+    assert.ok(joinedSteps.includes("شريحة جوال سعودية جديدة"));
+    assert.ok(joinedSteps.includes("Logo"));
+    assert.ok(joinedSteps.includes("ops@raddak.app"));
+    assert.ok(!joinedSteps.includes("13 يوماً"));
+    assert.ok(checklist.billingNote.includes("حساب ميتا الخاص بالعيادة"));
+    assert.ok(checklist.updatesNote.includes("نفس يوم العمل"));
+  });
+
+  it("educates raddak-sales prompt on managed updates, auto-expiring offers, admin email, and Meta billing ownership", () => {
+    const store = loadStore("raddak-sales", { bypassCache: true });
+    const prompt = buildSystemPrompt(store);
+    for (const expected of [
+      "نفس يوم العمل",
+      "تاريخ انتهاء تلقائي للعروض المؤقتة",
+      "mohamedboody730@gmail.com",
+      "15 دقيقة",
+      "المحادثات أو الحملات التي يبدأها النشاط التجاري نفسه",
+      "حساب ميتا الخاص بالعيادة",
+    ]) {
+      assert.ok(prompt.includes(expected), `raddak-sales prompt missing: ${expected}`);
+    }
   });
 });

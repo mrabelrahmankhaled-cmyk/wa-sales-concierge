@@ -9,8 +9,10 @@ import {
   buildOnboardingSummaryText,
   buildOnboardingWhatsAppUrl,
   ClinicOnboardingError,
+  DEFAULT_RADDAK_META_ADMIN_EMAIL,
   formatOnboardingAgentPrompt,
   formatRiyadhTimestamp,
+  getMetaActivationChecklist,
   suggestClinicSlug,
   WEEKDAY_LABELS_AR,
   type ClinicOnboardingFiles,
@@ -34,6 +36,7 @@ interface ServiceRow {
 interface Props {
   devMode: boolean;
   whatsappNumber: string;
+  metaAdminEmail?: string;
 }
 
 const ISSUE_LABELS: Record<string, string> = {
@@ -112,7 +115,11 @@ function SectionTitle({ n, title, sub }: { n: number; title: string; sub?: strin
   );
 }
 
-export default function ClinicOnboardingForm({ devMode, whatsappNumber }: Props) {
+export default function ClinicOnboardingForm({
+  devMode,
+  whatsappNumber,
+  metaAdminEmail = DEFAULT_RADDAK_META_ADMIN_EMAIL,
+}: Props) {
   // Section 1
   const [clinicName, setClinicName] = useState("");
   const [slug, setSlug] = useState("");
@@ -256,6 +263,10 @@ export default function ClinicOnboardingForm({ devMode, whatsappNumber }: Props)
   };
 
   const intakeFilename = result ? `${result.files.slug}-intake.json` : "";
+  const formChecklist = getMetaActivationChecklist(whatsappMode, metaAdminEmail);
+  const resultChecklist = result
+    ? getMetaActivationChecklist(result.submission.whatsappMode, metaAdminEmail)
+    : null;
   const followUpWhatsAppMessage = result
     ? result.submission.pricingMode === "whatsapp_attachment"
       ? `مرحباً فريق رَدّك 🌿 تم اعتماد استمارة (${result.submission.clinicName}) برقم طلب #${result.referenceId}، ومرفق لكم قائمة الأسعار المعتمدة:`
@@ -352,6 +363,57 @@ export default function ClinicOnboardingForm({ devMode, whatsappNumber }: Props)
                 </strong>
               </div>
             </div>
+
+            {resultChecklist && (
+              <div className="rounded-xl border border-[#C9A44C]/55 bg-[#FFFBF0]/70 p-4 sm:p-5 space-y-3.5 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-bold text-[#04251C]">
+                    📋 {resultChecklist.title}
+                  </h3>
+                  <span className="inline-flex items-center rounded-full border border-[#063B2C]/20 bg-[#E6F4EE] px-2.5 py-0.5 text-xs font-semibold text-[#063B2C]">
+                    {resultChecklist.modeBadge}
+                  </span>
+                </div>
+                <p className="text-xs text-[#4D615A] leading-relaxed">
+                  {resultChecklist.subtitle}
+                </p>
+                <ol className="space-y-2 pr-1">
+                  {resultChecklist.steps.map((step, idx) => (
+                    <li key={idx} className="flex items-start gap-2.5 text-xs sm:text-sm text-[#04251C] leading-relaxed">
+                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#063B2C] text-[11px] font-bold text-[#E5CC8C]">
+                        {idx + 1}
+                      </span>
+                      <span>{step}</span>
+                    </li>
+                  ))}
+                </ol>
+                <div className="rounded-xl border border-[#063B2C]/20 bg-white px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <span className="block text-[11px] font-semibold text-[#4D615A]">
+                      إيميل دعوة مهندس الربط (Admin في حافظة أعمال ميتا):
+                    </span>
+                    <span dir="ltr" className="block font-mono text-xs sm:text-sm font-bold text-[#04251C] break-all">
+                      {resultChecklist.metaAdminEmail}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copy("meta-email-result", resultChecklist.metaAdminEmail)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#063B2C] hover:bg-[#04251C] px-3 py-1.5 text-xs font-semibold text-[#E5CC8C] transition cursor-pointer shrink-0"
+                  >
+                    {copied === "meta-email-result" ? "تم نسخ الإيميل ✓" : "نسخ الإيميل"}
+                  </button>
+                </div>
+                <div className="space-y-2 pt-0.5 text-xs leading-relaxed">
+                  <p className="rounded-lg border border-[#E3EAE7] bg-white/90 px-3 py-2 text-[#04251C]">
+                    💳 {resultChecklist.billingNote}
+                  </p>
+                  <p className="rounded-lg border border-[#E3EAE7] bg-white/90 px-3 py-2 text-[#04251C]">
+                    🔄 {resultChecklist.updatesNote}
+                  </p>
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-col sm:flex-row justify-center gap-3">
               {result.submission.pricingMode === "whatsapp_attachment" ? (
@@ -672,6 +734,46 @@ export default function ClinicOnboardingForm({ devMode, whatsappNumber }: Props)
                     </span>
                   </label>
                 </div>
+                <details className="mt-3 rounded-xl border border-[#E3EAE7] bg-[#F6F8F7] px-4 py-3 text-xs sm:text-sm text-[#04251C]">
+                  <summary className="cursor-pointer font-semibold text-[#063B2C] select-none leading-relaxed">
+                    📋 متطلبات الربط الرسمي لاحقاً ({formChecklist.modeBadge}) وتحديث الأسعار وفوترة ميتا
+                  </summary>
+                  <div className="mt-3 space-y-3 border-t border-[#E3EAE7] pt-3">
+                    <p className="rounded-lg border border-[#C9A44C]/45 bg-[#FFFBF0] px-3 py-2 text-xs text-[#04251C] leading-relaxed">
+                      ✨ {formChecklist.subtitle}
+                    </p>
+                    <ol className="space-y-2 pr-1">
+                      {formChecklist.steps.map((step, idx) => (
+                        <li key={idx} className="flex items-start gap-2.5 text-xs text-[#04251C] leading-relaxed">
+                          <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#063B2C] text-[11px] font-bold text-[#E5CC8C]">
+                            {idx + 1}
+                          </span>
+                          <span>{step}</span>
+                        </li>
+                      ))}
+                    </ol>
+                    <div className="rounded-lg border border-[#063B2C]/20 bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                      <span dir="ltr" className="font-mono text-xs font-semibold text-[#04251C] break-all">
+                        {formChecklist.metaAdminEmail}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copy("meta-email-form", formChecklist.metaAdminEmail)}
+                        className="rounded-lg border border-[#063B2C]/25 bg-[#E6F4EE] hover:bg-[#d5ece2] px-2.5 py-1 text-[11px] font-semibold text-[#063B2C] transition cursor-pointer shrink-0"
+                      >
+                        {copied === "meta-email-form" ? "تم النسخ ✓" : "نسخ الإيميل"}
+                      </button>
+                    </div>
+                    <div className="space-y-2 text-xs leading-relaxed">
+                      <p className="rounded-lg border border-[#E3EAE7] bg-white px-3 py-2 text-[#4D615A]">
+                        💳 {formChecklist.billingNote}
+                      </p>
+                      <p className="rounded-lg border border-[#E3EAE7] bg-white px-3 py-2 text-[#4D615A]">
+                        🔄 {formChecklist.updatesNote}
+                      </p>
+                    </div>
+                  </div>
+                </details>
               </fieldset>
             </section>
 
