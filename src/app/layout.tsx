@@ -1,16 +1,13 @@
 import { Analytics } from "@vercel/analytics/next";
 import type { Metadata } from "next";
 import TrackingScripts from "@/components/TrackingScripts";
+import { SITE_DESCRIPTION, SITE_TITLE } from "@/components/landing/seo";
 import "./globals.css";
-
-const ROOT_TITLE = "رَدّك | موظف واتساب ذكي للعيادات وحجز المواعيد بالذكاء الاصطناعي في السعودية";
-const ROOT_DESCRIPTION =
-  "موظف واتساب ذكي للعيادات ورد تلقائي واتساب لعيادات الأسنان والتجميل بالسعودية باللهجة السعودية 24/7؛ حجز مواعيد العيادات بالذكاء الاصطناعي وإرسالها للاستقبال. جرّبه مجاناً.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://raddak.app"),
-  title: ROOT_TITLE,
-  description: ROOT_DESCRIPTION,
+  title: SITE_TITLE,
+  description: SITE_DESCRIPTION,
   applicationName: "رَدّك",
   alternates: { canonical: "/" },
   verification: {
@@ -20,8 +17,8 @@ export const metadata: Metadata = {
     },
   },
   openGraph: {
-    title: ROOT_TITLE,
-    description: ROOT_DESCRIPTION,
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
     url: "https://raddak.app",
     siteName: "رَدّك | Raddak",
     locale: "ar_SA",
@@ -31,14 +28,14 @@ export const metadata: Metadata = {
         url: "/opengraph-image",
         width: 1200,
         height: 630,
-        alt: ROOT_TITLE,
+        alt: SITE_TITLE,
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: ROOT_TITLE,
-    description: ROOT_DESCRIPTION,
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
     images: ["/opengraph-image"],
   },
 };

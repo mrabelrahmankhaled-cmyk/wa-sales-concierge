@@ -4,7 +4,7 @@ import path from "node:path";
 import { ImageResponse } from "next/og";
 
 export const runtime = "nodejs";
-export const alt = "رَدّك — موظف واتساب ذكي لعيادات التجميل والأسنان في السعودية";
+export const alt = "رَدّك — موظف واتساب ذكي لنشاطك 24/7: متاجر، مطاعم، صالونات، عيادات";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 

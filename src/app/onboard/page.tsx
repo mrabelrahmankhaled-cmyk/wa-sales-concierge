@@ -3,9 +3,9 @@ import ClinicOnboardingForm from "@/components/ClinicOnboardingForm";
 import { plexArabic } from "@/components/landing/fonts";
 import { DEFAULT_RADDAK_META_ADMIN_EMAIL } from "@/lib/clinicOnboarding";
 
-const TITLE = "استمارة تفعيل العيادة والتجربة المجانية | رَدّك";
+const TITLE = "استمارة تفعيل نشاطك والتجربة المجانية | رَدّك";
 const DESCRIPTION =
-  "سجّل بيانات عيادتك (الخدمات والأسعار والفروع) لتجهيز نسخة تجريبية مجانية حية من موظف واتساب الذكي رَدّك لعيادات التجميل والأسنان في السعودية خلال 24 ساعة.";
+  "سجّل بيانات نشاطك التجاري (المنتجات أو الخدمات والأسعار) لتجهيز نسخة تجريبية مجانية حية من موظف واتساب الذكي رَدّك خلال 24 ساعة: متاجر، مطاعم، صالونات، عيادات وأي نشاط على واتساب.";
 
 export const metadata: Metadata = {
   title: TITLE,

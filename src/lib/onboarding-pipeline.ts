@@ -3,7 +3,10 @@ import {
   buildClinicFilesFromOnboarding,
   buildIntakeFile,
   buildOnboardingSummaryText,
+  businessTypeLabel,
   formatOnboardingAgentPrompt,
+  needsManualTenantSetup,
+  type BusinessType,
   type ClinicOnboardingSubmission,
 } from "./clinicOnboarding";
 import { logSafe, safeErrorCode } from "./safeLog";
@@ -21,6 +24,8 @@ export interface StoredOnboardingRecord {
   source: OnboardingSource;
   createdAt: string; // ISO-8601
   slug: string;
+  /** Absent on records stored before the business-type field existed. */
+  businessType?: BusinessType;
   clinicName: string;
   city: string;
   branches: string[];
@@ -126,25 +131,31 @@ function getAppBaseUrl(): string {
   return (process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://raddak.app").replace(/\/+$/, "");
 }
 
+/** Telegram captions are cut at ~1,000 chars; keep free-text fields short so HTML tags never break. */
+function clip(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max - 1).trimEnd()}…`;
+}
+
 function buildTelegramOnboardingCaption(record: StoredOnboardingRecord): string {
   const sourceLabel =
     record.source === "whatsapp_ai" ? "🤖 محادثة واتساب الذكية" : "🌐 استمارة الموقع (/onboard)";
   const servicesLine =
     record.pricingMode === "whatsapp_attachment" && record.servicesCount === 0
       ? "📎 قائمة الأسعار ستُرسل كملف على واتساب"
-      : `${record.servicesCount} خدمة معتمدة`;
+      : `${record.servicesCount} منتج/خدمة معتمدة`;
   const branchesLine =
     record.branches.length > 0 ? record.branches.join("، ") : record.city;
 
   const lines = [
-    `🏥 <b>طلب تفعيل عيادة جديد — #${escapeTelegramHtml(record.referenceId)}</b>`,
+    `🚀 <b>طلب تفعيل نشاط جديد — #${escapeTelegramHtml(record.referenceId)}</b>`,
     `📌 <b>المصدر:</b> ${sourceLabel}`,
     "",
-    `<b>العيادة:</b> ${escapeTelegramHtml(record.clinicName)}`,
+    `🏷️ <b>نوع النشاط:</b> ${escapeTelegramHtml(businessTypeLabel(record.businessType))}`,
+    `<b>اسم النشاط:</b> ${escapeTelegramHtml(record.clinicName)}`,
     `<b>المعرّف:</b> <code>${escapeTelegramHtml(record.slug)}</code>`,
-    `<b>المدينة/الفروع:</b> ${escapeTelegramHtml(record.city)} — ${escapeTelegramHtml(branchesLine)}`,
-    `<b>أوقات الدوام:</b> ${escapeTelegramHtml(record.workingHours)}`,
-    `<b>الخدمات:</b> ${escapeTelegramHtml(servicesLine)}`,
+    `<b>المدينة/الفروع/التوصيل:</b> ${escapeTelegramHtml(record.city)} — ${escapeTelegramHtml(clip(branchesLine, 150))}`,
+    `<b>أوقات الدوام:</b> ${escapeTelegramHtml(clip(record.workingHours, 100))}`,
+    `<b>المنتجات/الخدمات:</b> ${escapeTelegramHtml(servicesLine)}`,
     `<b>المعتمد:</b> ${escapeTelegramHtml(record.approverName)} (${escapeTelegramHtml(record.approverRole)})`,
     `<b>الجوال/واتساب:</b> <code>${escapeTelegramHtml(record.receptionPhone || record.whatsappPhone || "—")}</code>`,
   ];
@@ -158,6 +169,10 @@ function buildTelegramOnboardingCaption(record: StoredOnboardingRecord): string 
     `<b>أمر التجهيز الجاهز:</b>`,
     `<code>npm run new-clinic -- --from ${escapeTelegramHtml(record.slug)}-intake.json</code>`
   );
+
+  if (needsManualTenantSetup(record.businessType)) {
+    lines.push("⚠️ <i>ليست عيادة: عدّل نصوص الملفات المولّدة لتناسب النشاط قبل مشاركة التجربة.</i>");
+  }
 
   return lines.join("\n");
 }
@@ -185,6 +200,7 @@ export async function processClinicOnboardingIntake(params: {
     source: params.source,
     createdAt: now.toISOString(),
     slug: files.slug,
+    ...(finalSubmission.businessType ? { businessType: finalSubmission.businessType } : {}),
     clinicName: finalSubmission.clinicName.trim(),
     city: finalSubmission.city.trim(),
     branches: files.config.branches ?? [finalSubmission.city.trim()],

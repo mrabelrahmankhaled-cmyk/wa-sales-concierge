@@ -4,6 +4,9 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import BrandMark from "@/components/landing/BrandMark";
 import {
+  BUSINESS_TYPE_LABELS,
+  BUSINESS_TYPES,
+  businessTypeLabel,
   buildClinicFilesFromOnboarding,
   buildIntakeFile,
   buildOnboardingSummaryText,
@@ -15,6 +18,7 @@ import {
   getMetaActivationChecklist,
   suggestClinicSlug,
   WEEKDAY_LABELS_AR,
+  type BusinessType,
   type ClinicOnboardingFiles,
   type ClinicOnboardingSubmission,
   type PriceType,
@@ -39,32 +43,67 @@ interface Props {
   metaAdminEmail?: string;
 }
 
+/** Placeholder examples per business type (generic until one is picked). */
+const EXAMPLES: Record<BusinessType, { name: string; branch: string; item: string; policy: string }> = {
+  store: {
+    name: "مثال: متجر لمسة للعبايات",
+    branch: "مثال: توصيل لجميع مدن المملكة",
+    item: "اسم المنتج (مثال: عباية كريب سوداء)",
+    policy: "مثال: الاستبدال خلال 7 أيام من الاستلام بحالة المنتج الأصلية.",
+  },
+  restaurant: {
+    name: "مثال: مطعم ديوان الشام",
+    branch: "مثال: فرع حي الملقا",
+    item: "اسم الصنف (مثال: مشاوي مشكلة)",
+    policy: "مثال: يمكن تعديل أو إلغاء الطلب قبل بدء التجهيز.",
+  },
+  salon: {
+    name: "مثال: صالون لمسات",
+    branch: "مثال: فرع حي النرجس",
+    item: "اسم الخدمة (مثال: قص وتصفيف)",
+    policy: "مثال: يمكن إلغاء أو تعديل الموعد مجاناً قبل 24 ساعة.",
+  },
+  clinic: {
+    name: "مثال: عيادات النخبة",
+    branch: "مثال: فرع حي الملقا",
+    item: "اسم الخدمة (مثال: كشف واستشارة)",
+    policy: "مثال: يمكن إلغاء أو تعديل الموعد مجاناً قبل 24 ساعة.",
+  },
+  other: {
+    name: "مثال: مؤسسة إتقان للخدمات",
+    branch: "مثال: الرياض وضواحيها",
+    item: "اسم المنتج أو الخدمة",
+    policy: "مثال: يمكن الإلغاء أو التعديل مجاناً قبل 24 ساعة.",
+  },
+};
+
 const ISSUE_LABELS: Record<string, string> = {
-  clinicName_required: "اسم العيادة مطلوب",
+  businessType_required: "اختاروا نوع النشاط",
+  clinicName_required: "اسم النشاط التجاري مطلوب",
   city_required: "المدينة مطلوبة",
   workingHours_required: "ساعات العمل مطلوبة",
-  cancellationPolicy_required: "سياسة الإلغاء/التعديل مطلوبة",
-  receptionEmail_invalid: "إيميل الاستقبال غير صحيح",
+  cancellationPolicy_required: "سياسة الإلغاء/التعديل/الاستبدال مطلوبة",
+  receptionEmail_invalid: "إيميل استلام الطلبات غير صحيح",
   approverName_required: "اسم المعتمد مطلوب",
   approverRole_required: "الصفة / المنصب مطلوبة",
 };
 
 function describeIssue(issue: string): string {
   if (ISSUE_LABELS[issue]) return ISSUE_LABELS[issue];
-  if (issue.startsWith("approval_required")) return "يرجى تأكيد إقرار اعتماد البيانات من إدارة العيادة";
-  if (issue.startsWith("services_required")) return "أضيفوا خدمة واحدة على الأقل أو اختاروا إرسال قائمة الأسعار عبر واتساب";
+  if (issue.startsWith("approval_required")) return "يرجى تأكيد إقرار اعتماد البيانات من إدارة النشاط";
+  if (issue.startsWith("services_required")) return "أضيفوا منتجاً أو خدمة واحدة على الأقل أو اختاروا إرسال قائمة الأسعار عبر واتساب";
   if (issue.startsWith("slug_reserved")) return 'المعرّف اللاتيني لا يمكن أن يبدأ بـ "demo-"';
   if (issue.startsWith("slug_invalid")) return "المعرّف اللاتيني يقبل حروفاً إنجليزية صغيرة وأرقاماً وشرطات فقط";
   const svc = issue.match(/^service_(\d+)_(\w+)/);
   if (svc) {
     const n = svc[1];
     const map: Record<string, string> = {
-      name: `الخدمة ${n}: الاسم مطلوب`,
-      price: `الخدمة ${n}: السعر غير صحيح`,
-      offerEndsAt: `الخدمة ${n}: تاريخ انتهاء العرض غير صحيح`,
-      unknown: `الخدمة ${n}: فرع غير موجود في قائمة الفروع`,
+      name: `المنتج/الخدمة ${n}: الاسم مطلوب`,
+      price: `المنتج/الخدمة ${n}: السعر غير صحيح`,
+      offerEndsAt: `المنتج/الخدمة ${n}: تاريخ انتهاء العرض غير صحيح`,
+      unknown: `المنتج/الخدمة ${n}: فرع غير موجود في قائمة الفروع`,
     };
-    return map[svc[2]] ?? `الخدمة ${n}: بيانات غير صحيحة`;
+    return map[svc[2]] ?? `المنتج/الخدمة ${n}: بيانات غير صحيحة`;
   }
   return issue;
 }
@@ -121,6 +160,7 @@ export default function ClinicOnboardingForm({
   metaAdminEmail = DEFAULT_RADDAK_META_ADMIN_EMAIL,
 }: Props) {
   // Section 1
+  const [businessType, setBusinessType] = useState<BusinessType | null>(null);
   const [clinicName, setClinicName] = useState("");
   const [slug, setSlug] = useState("");
   const [city, setCity] = useState("");
@@ -129,7 +169,8 @@ export default function ClinicOnboardingForm({
   const [receptionPhone, setReceptionPhone] = useState("");
   // Section 2
   const [workingHours, setWorkingHours] = useState("");
-  const [closedWeekdays, setClosedWeekdays] = useState<number[]>([5]);
+  const [closedWeekdays, setClosedWeekdays] = useState<number[]>([]);
+  const [closedDaysTouched, setClosedDaysTouched] = useState(false);
   const [tabby, setTabby] = useState(false);
   const [tamara, setTamara] = useState(false);
   const [installmentsNote, setInstallmentsNote] = useState("");
@@ -160,10 +201,19 @@ export default function ClinicOnboardingForm({
   const branchOptions = cleanBranches.length > 0 ? cleanBranches : city.trim() ? [city.trim()] : [];
   const suggestedSlug = clinicName.trim() ? suggestClinicSlug(clinicName, city) : "";
 
+  const examples = EXAMPLES[businessType ?? "other"];
+
+  const pickBusinessType = (type: BusinessType) => {
+    setBusinessType(type);
+    // Clinics usually close on Friday; other businesses usually do not. Never override a manual choice.
+    if (!closedDaysTouched) setClosedWeekdays(type === "clinic" ? [5] : []);
+  };
+
   const updateService = (id: number, patch: Partial<ServiceRow>) =>
     setServices((rows) => rows.map((r) => (r.id === id ? { ...r, ...patch } : r)));
 
   const buildSubmission = (): ClinicOnboardingSubmission => ({
+    ...(businessType ? { businessType } : {}),
     clinicName: clinicName.trim(),
     slug: slug.trim() || undefined,
     city: city.trim(),
@@ -205,9 +255,13 @@ export default function ClinicOnboardingForm({
     let files: ClinicOnboardingFiles;
     try {
       files = buildClinicFilesFromOnboarding(submission);
+      if (!businessType) throw new ClinicOnboardingError([]);
     } catch (err) {
       setResult(null);
-      setIssues(err instanceof ClinicOnboardingError ? err.issues : [String(err)]);
+      setIssues([
+        ...(businessType ? [] : ["businessType_required"]),
+        ...(err instanceof ClinicOnboardingError ? err.issues : [String(err)]),
+      ]);
       setTimeout(() => document.getElementById("onboard-issues")?.scrollIntoView({ behavior: "smooth" }), 50);
       return;
     }
@@ -295,14 +349,14 @@ export default function ClinicOnboardingForm({
             ✨ نسخة تجريبية مجانية حية خلال 24 ساعة قبل أي دفع
           </span>
           <h1 className="text-2xl sm:text-3xl font-bold leading-snug">
-            استمارة تفعيل عيادة جديدة
+            استمارة تفعيل نشاطك
           </h1>
           <p className="mx-auto max-w-xl text-sm sm:text-[15px] text-white/80 leading-relaxed">
-            اعتمدوا بيانات عيادتكم خلال دقيقتين، وسيتولى فريق رَدّك تجهيز مساعدكم الذكي على واتساب بأسعاركم
-            وفروعكم الفعلية مباشرةً.
+            اعتمدوا بيانات نشاطكم خلال دقيقتين، وسيتولى فريق رَدّك تجهيز مساعدكم الذكي على واتساب بمنتجاتكم أو خدماتكم
+            وأسعاركم الفعلية مباشرةً.
           </p>
           <p className="text-[11px] text-white/60">
-            🔒 بياناتكم مشفّرة ومخصصة لتجهيز مساعد عيادتكم فقط — ولا نطلب أي كلمات مرور أو بطاقات بنكية.
+            🔒 بياناتكم مشفّرة ومخصصة لتجهيز مساعد نشاطكم فقط — ولا نطلب أي كلمات مرور أو بطاقات بنكية.
           </p>
         </div>
       </header>
@@ -318,7 +372,7 @@ export default function ClinicOnboardingForm({
                 ✓
               </div>
               <h2 className="text-xl sm:text-2xl font-bold text-[#04251C]">
-                تم اعتماد واستلام بيانات عيادتكم بنجاح!
+                تم اعتماد واستلام بيانات نشاطكم بنجاح!
               </h2>
               <div className="inline-flex items-center gap-2 rounded-full border border-[#C9A44C] bg-[#FFFBF0] px-4 py-1.5 text-sm font-bold text-[#04251C]">
                 <span>رقم الطلب:</span>
@@ -331,23 +385,23 @@ export default function ClinicOnboardingForm({
                 مباشرة إلى فريق التجهيز في رَدّك.
                 {result.submission.pricingMode === "whatsapp_attachment"
                   ? " يتبقى فقط إرسال ملف قائمة الأسعار عبر واتساب لنُجهّز نسختكم التجريبية خلال 24 ساعة."
-                  : " يجري الآن تجهيز نسختكم التجريبية الحية بأسعاركم وفروعكم، وسيصلكم رابط التجربة على واتساب خلال 24 ساعة."}
+                  : " يجري الآن تجهيز نسختكم التجريبية الحية ببيانات نشاطكم، وسيصلكم رابط التجربة على واتساب خلال 24 ساعة."}
               </p>
             </div>
 
             <div className="rounded-xl border border-[#E3EAE7] bg-[#F6F8F7] p-4 grid gap-3 sm:grid-cols-2 text-sm">
               <div>
-                <span className="text-xs text-[#4D615A] block">العيادة والمدينة</span>
+                <span className="text-xs text-[#4D615A] block">النشاط والمدينة</span>
                 <strong className="text-[#04251C]">
-                  {result.submission.clinicName} — {result.submission.city}
+                  {result.submission.clinicName} ({businessTypeLabel(result.submission.businessType)}) — {result.submission.city}
                 </strong>
               </div>
               <div>
-                <span className="text-xs text-[#4D615A] block">الخدمات المعتمدة</span>
+                <span className="text-xs text-[#4D615A] block">المنتجات / الخدمات المعتمدة</span>
                 <strong className="text-[#04251C]">
                   {result.submission.pricingMode === "whatsapp_attachment"
                     ? "ستُرسل قائمة الأسعار عبر واتساب"
-                    : `${result.submission.services.length} خدمة`}
+                    : `${result.submission.services.length} منتج/خدمة`}
                 </strong>
               </div>
               <div>
@@ -497,15 +551,35 @@ export default function ClinicOnboardingForm({
             {/* Section 1 */}
             <section className={cardCls}>
               <SectionTitle n={1} title="البيانات الأساسية" />
+              <fieldset>
+                <legend className={labelCls}>نوع النشاط *</legend>
+                <div className="flex flex-wrap gap-2">
+                  {BUSINESS_TYPES.map((type) => (
+                    <button
+                      key={type}
+                      type="button"
+                      aria-pressed={businessType === type}
+                      onClick={() => pickBusinessType(type)}
+                      className={`rounded-xl border px-3.5 py-2 text-sm font-semibold transition cursor-pointer ${
+                        businessType === type
+                          ? "border-[#063B2C] bg-[#063B2C] text-white"
+                          : "border-[#E3EAE7] bg-white text-[#4D615A] hover:bg-[#F6F8F7]"
+                      }`}
+                    >
+                      {BUSINESS_TYPE_LABELS[type]}
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className={labelCls} htmlFor="clinicName">اسم العيادة *</label>
+                  <label className={labelCls} htmlFor="clinicName">اسم النشاط التجاري *</label>
                   <input
                     id="clinicName"
                     className={inputCls}
                     value={clinicName}
                     onChange={(e) => setClinicName(e.target.value)}
-                    placeholder="مثال: عيادات النخبة للجلدية والتجميل"
+                    placeholder={examples.name}
                   />
                 </div>
                 <div>
@@ -521,7 +595,7 @@ export default function ClinicOnboardingForm({
               </div>
 
               <div>
-                <span className={labelCls}>الفروع</span>
+                <span className={labelCls}>الفروع أو مناطق التوصيل</span>
                 <div className="space-y-2">
                   {branches.map((b, i) => (
                     <div key={i} className="flex gap-2">
@@ -531,8 +605,8 @@ export default function ClinicOnboardingForm({
                         onChange={(e) =>
                           setBranches((list) => list.map((x, j) => (j === i ? e.target.value : x)))
                         }
-                        placeholder={`مثال: فرع ${i === 0 ? "حي الملقا" : "حي النرجس"}`}
-                        aria-label={`الفرع ${i + 1}`}
+                        placeholder={i === 0 ? examples.branch : "فرع أو منطقة أخرى"}
+                        aria-label={`الفرع أو المنطقة ${i + 1}`}
                       />
                       {branches.length > 1 && (
                         <button
@@ -552,14 +626,14 @@ export default function ClinicOnboardingForm({
                   className="mt-2 text-sm font-semibold text-[#063B2C] hover:text-[#04251C] cursor-pointer"
                   onClick={() => setBranches((list) => [...list, ""])}
                 >
-                  + إضافة فرع
+                  + إضافة فرع أو منطقة
                 </button>
-                <p className={hintCls}>إذا تُركت فارغة سنستخدم اسم المدينة كفرع واحد.</p>
+                <p className={hintCls}>إذا تُركت فارغة سنستخدم اسم المدينة.</p>
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className={labelCls} htmlFor="receptionEmail">إيميل الاستقبال لاستلام الحجوزات</label>
+                  <label className={labelCls} htmlFor="receptionEmail">إيميل استلام الطلبات والحجوزات</label>
                   <input
                     id="receptionEmail"
                     type="email"
@@ -567,11 +641,11 @@ export default function ClinicOnboardingForm({
                     className={`${inputCls} text-left`}
                     value={receptionEmail}
                     onChange={(e) => setReceptionEmail(e.target.value)}
-                    placeholder="reception@clinic.sa"
+                    placeholder="orders@example.sa"
                   />
                 </div>
                 <div>
-                  <label className={labelCls} htmlFor="receptionPhone">رقم جوال التواصل / الاستقبال</label>
+                  <label className={labelCls} htmlFor="receptionPhone">رقم جوال التواصل</label>
                   <input
                     id="receptionPhone"
                     type="tel"
@@ -584,7 +658,7 @@ export default function ClinicOnboardingForm({
                 </div>
               </div>
               <p className="rounded-xl border border-[#E3EAE7] bg-[#F6F8F7] px-3.5 py-2.5 text-xs text-[#4D615A] leading-relaxed">
-                🔐 الإيميل ورقم الجوال للإعداد التشغيلي وإرسال رابط النسخة التجريبية فقط، ولا يظهران للمراجعين.
+                🔐 الإيميل ورقم الجوال للإعداد التشغيلي وإرسال رابط النسخة التجريبية فقط، ولا يظهران لعملائكم.
               </p>
 
               {devMode && (
@@ -596,7 +670,7 @@ export default function ClinicOnboardingForm({
                     className={`${inputCls} text-left font-mono`}
                     value={slug}
                     onChange={(e) => setSlug(e.target.value.toLowerCase())}
-                    placeholder={suggestedSlug || "clinic-riyadh"}
+                    placeholder={suggestedSlug || "my-business-riyadh"}
                   />
                   <p className={hintCls}>
                     المقترح تلقائياً: <span className="font-mono">{suggestedSlug || "—"}</span>
@@ -629,11 +703,12 @@ export default function ClinicOnboardingForm({
                         key={day}
                         type="button"
                         aria-pressed={on}
-                        onClick={() =>
+                        onClick={() => {
+                          setClosedDaysTouched(true);
                           setClosedWeekdays((list) =>
                             on ? list.filter((d) => d !== day) : [...list, day]
-                          )
-                        }
+                          );
+                        }}
                         className={`rounded-full border px-3.5 py-1.5 text-sm transition cursor-pointer ${
                           on
                             ? "border-[#063B2C] bg-[#063B2C] text-white font-semibold"
@@ -673,25 +748,25 @@ export default function ClinicOnboardingForm({
                   className={`${inputCls} mt-2`}
                   value={installmentsNote}
                   onChange={(e) => setInstallmentsNote(e.target.value)}
-                  placeholder="ملاحظة إضافية (اختياري): مثال: التقسيط متاح للباقات فوق 1000 ريال"
+                  placeholder="ملاحظة إضافية (اختياري): مثال: التقسيط متاح للطلبات فوق 1000 ريال"
                   aria-label="ملاحظة التقسيط"
                 />
               </div>
 
               <div>
-                <label className={labelCls} htmlFor="cancellationPolicy">سياسة الإلغاء / التعديل *</label>
+                <label className={labelCls} htmlFor="cancellationPolicy">سياسة الإلغاء / التعديل / الاستبدال *</label>
                 <textarea
                   id="cancellationPolicy"
                   rows={2}
                   className={inputCls}
                   value={cancellationPolicy}
                   onChange={(e) => setCancellationPolicy(e.target.value)}
-                  placeholder="مثال: يمكن إلغاء أو تعديل الموعد مجاناً قبل 24 ساعة من موعده."
+                  placeholder={examples.policy}
                 />
               </div>
 
               <fieldset>
-                <legend className={labelCls}>طريقة ربط واتساب العيادة</legend>
+                <legend className={labelCls}>طريقة ربط واتساب النشاط</legend>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <label
                     className={`rounded-xl border p-3.5 cursor-pointer transition ${
@@ -727,7 +802,7 @@ export default function ClinicOnboardingForm({
                         checked={whatsappMode === "coexistence"}
                         onChange={() => setWhatsappMode("coexistence")}
                       />
-                      ربط رقم العيادة الحالي (Coexistence)
+                      ربط رقم النشاط الحالي (Coexistence)
                     </span>
                     <span className={`${hintCls} block`}>
                       يبقى رقمكم الحالي على تطبيق واتساب للأعمال مع فتح التطبيق مرة كل 13 يوماً على الأقل.
@@ -781,14 +856,14 @@ export default function ClinicOnboardingForm({
             <section className={cardCls}>
               <SectionTitle
                 n={3}
-                title="الخدمات والأسعار"
+                title="المنتجات أو الخدمات والأسعار"
                 sub="الأسعار هنا هي التي يلتزم بها المساعد حرفياً — بدون اختراع أي سعر أو عرض."
               />
               <div className="grid gap-2 sm:grid-cols-2">
                 {(
                   [
-                    ["manual", "إدخال الخدمات هنا"],
-                    ["whatsapp_attachment", "سأرسل قائمة الأسعار (PDF أو صور) عبر واتساب"],
+                    ["manual", "إدخال المنتجات أو الخدمات هنا"],
+                    ["whatsapp_attachment", "سأرسل قائمة الأسعار أو المنيو (PDF أو صور) عبر واتساب"],
                   ] as const
                 ).map(([mode, label]) => (
                   <button
@@ -820,7 +895,7 @@ export default function ClinicOnboardingForm({
                       className="rounded-xl border border-[#E3EAE7] bg-[#F6F8F7]/70 p-3.5 space-y-3"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-sm font-bold text-[#04251C]">خدمة {idx + 1}</span>
+                        <span className="text-sm font-bold text-[#04251C]">منتج / خدمة {idx + 1}</span>
                         {services.length > 1 && (
                           <button
                             type="button"
@@ -836,8 +911,8 @@ export default function ClinicOnboardingForm({
                           className={inputCls}
                           value={row.name}
                           onChange={(e) => updateService(row.id, { name: e.target.value })}
-                          placeholder="اسم الخدمة (مثال: ليزر كامل الجسم)"
-                          aria-label="اسم الخدمة"
+                          placeholder={examples.item}
+                          aria-label="اسم المنتج أو الخدمة"
                         />
                         <div className="flex gap-2">
                           <input
@@ -864,7 +939,7 @@ export default function ClinicOnboardingForm({
                           className={inputCls}
                           value={row.duration}
                           onChange={(e) => updateService(row.id, { duration: e.target.value })}
-                          placeholder="المدة (اختياري، مثال: 45 دقيقة)"
+                          placeholder="المدة (اختياري، مثال: 45 دقيقة أو 2–3 أيام)"
                           aria-label="المدة"
                         />
                         <input
@@ -921,7 +996,7 @@ export default function ClinicOnboardingForm({
                     className={btnSecondary}
                     onClick={() => setServices((rows) => [...rows, newRow()])}
                   >
-                    + إضافة خدمة
+                    + إضافة منتج أو خدمة
                   </button>
                 </div>
               )}
@@ -948,7 +1023,7 @@ export default function ClinicOnboardingForm({
                     className={inputCls}
                     value={approverRole}
                     onChange={(e) => setApproverRole(e.target.value)}
-                    placeholder="مثال: مدير العيادة"
+                    placeholder="مثال: صاحب النشاط أو المدير"
                   />
                 </div>
               </div>
@@ -960,7 +1035,7 @@ export default function ClinicOnboardingForm({
                   onChange={(e) => setApproved(e.target.checked)}
                 />
                 <span>
-                  أقرّ بأن الأسعار والخدمات والسياسات المذكورة معتمدة من إدارة العيادة للرد بها عبر المساعد الذكي
+                  أقرّ بأن الأسعار والمنتجات والخدمات والسياسات المذكورة معتمدة من إدارة النشاط للرد بها عبر المساعد الذكي
                   (رَدّك).
                 </span>
               </label>
@@ -1002,7 +1077,7 @@ export default function ClinicOnboardingForm({
         )}
 
         <footer className="pb-6 text-center text-xs text-[#4D615A]">
-          رَدّك — استقبال وحجوزات عيادتك على واتساب 24 ساعة •{" "}
+          رَدّك — موظف واتساب ذكي لنشاطك 24 ساعة •{" "}
           <span dir="ltr">raddak.app</span>
         </footer>
       </main>

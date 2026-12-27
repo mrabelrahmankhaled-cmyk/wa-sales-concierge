@@ -7,13 +7,13 @@ import { WHATSAPP_DISPLAY, WHATSAPP_URL } from "@/components/landing/tokens";
 export const metadata: Metadata = {
   title: "سياسة الخصوصية وحماية البيانات | رَدّك",
   description:
-    "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لخدمات الرد التلقائي وحجز مواعيد العيادات عبر واتساب في السعودية.",
+    "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لأتمتة خدمة العملاء والمبيعات عبر واتساب للأنشطة التجارية في السعودية.",
   alternates: { canonical: "/privacy" },
   robots: { index: true, follow: true },
   openGraph: {
     title: "سياسة الخصوصية وحماية البيانات | رَدّك",
     description:
-      "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لخدمات الرد التلقائي وحجز مواعيد العيادات عبر واتساب في السعودية.",
+      "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لأتمتة خدمة العملاء والمبيعات عبر واتساب للأنشطة التجارية في السعودية.",
     url: "/privacy",
     siteName: "رَدّك | Raddak",
     locale: "ar_SA",
@@ -31,13 +31,13 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "سياسة الخصوصية وحماية البيانات | رَدّك",
     description:
-      "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لخدمات الرد التلقائي وحجز مواعيد العيادات عبر واتساب في السعودية.",
+      "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لأتمتة خدمة العملاء والمبيعات عبر واتساب للأنشطة التجارية في السعودية.",
     images: ["/opengraph-image"],
   },
 };
 
-const UPDATED_DATE_AR = "23 ديسمبر 2026";
-const UPDATED_DATE_EN = "December 23, 2026";
+const UPDATED_DATE_AR = "27 ديسمبر 2026";
+const UPDATED_DATE_EN = "December 27, 2026";
 
 export default function PrivacyPage() {
   return (
@@ -72,9 +72,9 @@ export default function PrivacyPage() {
           <section className="space-y-3">
             <h2 className="text-lg font-bold text-[#063B2C]">1. من نحن ونطاق الخدمة</h2>
             <p className="text-sm sm:text-[15px] leading-[1.9] text-[#4D615A]">
-              منصة <strong className="text-[#04251C]">رَدّك (raddak.app)</strong> تقدم خدمة المساعد الذكي للرد على استفسارات
-              المراجعين وتنظيم طلبات الحجز المبدئية لعيادات التجميل والأسنان في المملكة العربية السعودية عبر واجهة برمجة
-              تطبيقات واتساب السحابية الرسمية (Meta WhatsApp Cloud API). توضح هذه السياسة كيفية جمع البيانات واستخدامها
+              <strong className="text-[#04251C]">رَدّك (raddak.app)</strong> منصة برمجية للشركات (B2B SaaS) لأتمتة
+              رسائل خدمة العملاء والمبيعات، تساعد الأنشطة التجارية في المملكة العربية السعودية على الرد على استفسارات عملائها
+              واستقبال الطلبات والحجوزات عبر واجهة برمجة تطبيقات واتساب السحابية الرسمية (Meta WhatsApp Cloud API). توضح هذه السياسة كيفية جمع البيانات واستخدامها
               وحمايتها وحقك في طلب حذفها، بما يتوافق مع متطلبات نظام حماية البيانات الشخصية السعودي (PDPL) وسياسات منصة Meta.
             </p>
           </section>
@@ -85,11 +85,12 @@ export default function PrivacyPage() {
               <li>رقم الجوال المستخدم في واتساب واسم العرض (Profile Name) كما يظهر في حسابك.</li>
               <li>محتوى الرسائل المرسلة عبر واتساب بغرض الرد على الاستفسار وتقديم الخدمة المطلوبة.</li>
               <li>
-                عند طلب حجز مبدئي لدى إحدى العيادات: نجمع الحد الأدنى فقط (الاسم، رقم الجوال، الخدمة، الفرع، والوقت المفضل).
+                عند تسجيل طلب أو حجز لدى أحد الأنشطة التجارية: نجمع الحد الأدنى فقط (الاسم، رقم الجوال، المدينة، المنتج أو الخدمة،
+                الفرع، والوقت المفضل).
               </li>
               <li>
-                <strong className="text-[#04251C]">لا نطلب ولا نجمع</strong> رقم الهوية الوطنية أو الإقامة أو السجل الطبي أو
-                تفاصيل البطاقات البنكية داخل المحادثة.
+                <strong className="text-[#04251C]">لا نطلب ولا نجمع</strong> رقم الهوية الوطنية أو الإقامة أو تفاصيل
+                البطاقات البنكية أو أي بيانات شخصية حساسة داخل المحادثة.
               </li>
             </ul>
           </section>
@@ -97,7 +98,7 @@ export default function PrivacyPage() {
           <section className="space-y-3">
             <h2 className="text-lg font-bold text-[#063B2C]">3. كيفية استخدام البيانات ومشاركتها</h2>
             <ul className="list-disc ps-5 space-y-2 text-sm sm:text-[15px] leading-[1.9] text-[#4D615A]">
-              <li>الرد الفوري على استفساراتك وتمرير طلب الحجز إلى فريق الاستقبال في العيادة المعنية فقط لتأكيد الموعد.</li>
+              <li>الرد الفوري على استفساراتك وتمرير الطلب أو الحجز إلى فريق النشاط التجاري المعني فقط لتأكيده.</li>
               <li>إتاحة متابعة المحادثة من قِبل فريق خدمة العملاء عند الحاجة إلى تدخل بشري.</li>
               <li>نعتمد على واجهة <span dir="ltr">Meta WhatsApp Cloud API</span> الرسمية وبنية استضافة سحابية آمنة لتشغيل الخدمة.</li>
               <li>
@@ -175,14 +176,14 @@ export default function PrivacyPage() {
             </h2>
             <p className="text-xs text-[#4D615A]/80">Last updated: {UPDATED_DATE_EN}</p>
             <p>
-              <strong>Raddak (raddak.app)</strong> provides AI-assisted WhatsApp customer support and appointment request
-              coordination for beauty and dental clinics in Saudi Arabia using the official Meta WhatsApp Cloud API.
+              <strong>Raddak (raddak.app)</strong> is a B2B SaaS platform that automates WhatsApp customer service and
+              sales messaging for businesses in Saudi Arabia (online stores, restaurants, salons, clinics and others) using the official Meta WhatsApp Cloud API.
             </p>
             <p>
               <strong>Data Collected &amp; Use:</strong> We process only your WhatsApp phone number, profile name, message
-              content, and minimal booking request details (name, mobile number, requested service, branch, and preferred time).
-              We do not request national ID numbers, payment card details, or medical records inside chat. Data is used strictly
-              to respond to your inquiry, support human handoff when needed, and forward booking requests to the relevant clinic.
+              content, and minimal order or booking details (name, mobile number, city, requested product or service, branch, and preferred time).
+              We do not request national ID numbers, payment card details, or other sensitive personal data inside chat. Data is used strictly
+              to respond to your inquiry, support human handoff when needed, and forward orders and booking requests to the relevant business.
               We never sell or rent user data to third parties.
             </p>
             <p>

@@ -23,6 +23,27 @@ export type WhatsAppMode = "new_sim" | "coexistence";
 export type PricingMode = "manual" | "whatsapp_attachment";
 export type PriceType = "fixed" | "from";
 
+/** Kind of business behind the request. Optional everywhere so older intake files keep working. */
+export const BUSINESS_TYPES = ["store", "restaurant", "salon", "clinic", "other"] as const;
+export type BusinessType = (typeof BUSINESS_TYPES)[number];
+
+export const BUSINESS_TYPE_LABELS: Record<BusinessType, string> = {
+  store: "متجر إلكتروني",
+  restaurant: "مطعم أو كافيه",
+  salon: "صالون أو مركز تجميل",
+  clinic: "عيادة",
+  other: "خدمات أو نشاط آخر",
+};
+
+export function parseBusinessType(value: unknown): BusinessType | undefined {
+  return BUSINESS_TYPES.find((t) => t === value);
+}
+
+/** The generator only produces clinic-flavoured files; other business types need their wording adapted. */
+export function needsManualTenantSetup(type: BusinessType | undefined): boolean {
+  return type !== undefined && type !== "clinic";
+}
+
 export interface ClinicOnboardingService {
   name: string;
   price: number;
@@ -41,7 +62,9 @@ export interface ClinicOnboardingInstallments {
 }
 
 export interface ClinicOnboardingSubmission {
-  /** Arabic clinic name. */
+  /** Business type picked on /onboard or in chat. Never written to config.json. */
+  businessType?: BusinessType;
+  /** Arabic business name (field name kept for intake-file compatibility). */
   clinicName: string;
   /** Optional Latin slug; auto-suggested when blank. Must NOT start with `demo-`. */
   slug?: string;
@@ -186,6 +209,7 @@ const ServiceSchema = z.object({
 });
 
 const SubmissionShapeSchema = z.object({
+  businessType: z.enum(BUSINESS_TYPES).optional(),
   clinicName: z.string(),
   slug: z.string().optional(),
   city: z.string(),
@@ -430,8 +454,12 @@ export function buildIntakeFile(input: ClinicOnboardingSubmission, now: Date = n
 
 const WHATSAPP_MODE_LABELS: Record<WhatsAppMode, string> = {
   new_sim: "شريحة جديدة مخصصة للمساعد",
-  coexistence: "ربط رقم العيادة الحالي (Coexistence)",
+  coexistence: "ربط رقم النشاط الحالي (Coexistence)",
 };
+
+export function businessTypeLabel(type: BusinessType | undefined): string {
+  return type ? BUSINESS_TYPE_LABELS[type] : "غير محدد";
+}
 
 function formatServiceLine(s: ClinicOnboardingService): string {
   const price = s.priceType === "from" ? `يبدأ من ${s.price} ريال` : `${s.price} ريال`;
@@ -451,14 +479,15 @@ function resolveSlug(input: ClinicOnboardingSubmission): string {
 export function buildOnboardingSummaryText(input: ClinicOnboardingSubmission): string {
   const closed = (input.closedWeekdays ?? []).map((d) => WEEKDAY_LABELS_AR[d]).filter(Boolean);
   const lines = [
-    "📋 استمارة تفعيل عيادة جديدة — رَدّك",
+    "📋 استمارة تفعيل نشاط جديد — رَدّك",
     "",
-    `🏥 العيادة: ${input.clinicName}`,
+    `🏷️ نوع النشاط: ${businessTypeLabel(input.businessType)}`,
+    `🏢 النشاط: ${input.clinicName}`,
     `🔗 المعرّف: ${resolveSlug(input)}`,
     `📍 المدينة: ${input.city}`,
-    `🏢 الفروع: ${effectiveBranches(input).join("، ")}`,
-    `📧 إيميل الاستقبال: ${input.receptionEmail || "—"}`,
-    `📞 هاتف الاستقبال: ${input.receptionPhone || "—"}`,
+    `📌 الفروع/مناطق التوصيل: ${effectiveBranches(input).join("، ")}`,
+    `📧 إيميل الفريق: ${input.receptionEmail || "—"}`,
+    `📞 جوال التواصل: ${input.receptionPhone || "—"}`,
     "",
     `🕘 أوقات العمل: ${input.workingHours}`,
     `📅 أيام الإجازة: ${closed.length ? closed.join("، ") : "لا يوجد"}`,
@@ -468,14 +497,14 @@ export function buildOnboardingSummaryText(input: ClinicOnboardingSubmission): s
     "",
     input.pricingMode === "whatsapp_attachment"
       ? "💰 الأسعار: سيتم إرسال قائمة الأسعار (PDF أو صور) عبر واتساب"
-      : `💰 الخدمات والأسعار (${input.services.length}):`,
+      : `💰 المنتجات/الخدمات والأسعار (${input.services.length}):`,
     ...input.services.map(formatServiceLine),
     "",
     "✅ اعتماد البيانات:",
     `• المعتمد: ${input.approverName}`,
     `• الصفة: ${input.approverRole}`,
     `• وقت الاعتماد: ${input.approvedAt}`,
-    "• أقرّ بأن الأسعار والخدمات والسياسات المذكورة معتمدة من إدارة العيادة للرد بها عبر المساعد الذكي (رَدّك).",
+    "• أقرّ بأن الأسعار والمنتجات والخدمات والسياسات المذكورة معتمدة من إدارة النشاط للرد بها عبر المساعد الذكي (رَدّك).",
   ];
   return lines.join("\n");
 }
@@ -494,9 +523,10 @@ export function buildOnboardingWhatsAppPayload(input: ClinicOnboardingSubmission
   }
   const slug = resolveSlug(input);
   const shortSummary = [
-    "📋 استمارة تفعيل عيادة — رَدّك",
-    `🏥 ${input.clinicName} — ${input.city}`,
-    `💰 عدد الخدمات: ${input.services.length}${input.pricingMode === "whatsapp_attachment" ? " (القائمة ستُرسل كملف)" : ""}`,
+    "📋 استمارة تفعيل نشاط — رَدّك",
+    `🏷️ ${businessTypeLabel(input.businessType)}`,
+    `🏢 ${input.clinicName} — ${input.city}`,
+    `💰 عدد المنتجات/الخدمات: ${input.services.length}${input.pricingMode === "whatsapp_attachment" ? " (القائمة ستُرسل كملف)" : ""}`,
     `✅ المعتمد: ${input.approverName} (${input.approverRole})`,
     `🕘 وقت الاعتماد: ${input.approvedAt}`,
     "",
@@ -517,6 +547,11 @@ export function formatOnboardingAgentPrompt(input: ClinicOnboardingSubmission): 
   const attachment = input.pricingMode === "whatsapp_attachment";
   return [
     `Onboard a new LIVE Raddak clinic tenant "${input.clinicName}" (slug: ${slug}, city: ${input.city}) in wa-sales-concierge.`,
+    ...(needsManualTenantSetup(input.businessType)
+      ? [
+          `⚠️ Business type is "${input.businessType}" (${businessTypeLabel(input.businessType)}), NOT a clinic. new-clinic generates clinic wording (vertical, greeting, niche, "خدمات العيادة", booking flow): adapt config.json and catalog.json to this business before sharing the demo.`,
+        ]
+      : []),
     "",
     `1. Save the intake file as ./${slug}-intake.json (do NOT commit it — it contains reception contact + approver PII).`,
     `2. Run: npm run new-clinic -- --from ./${slug}-intake.json`,
@@ -560,20 +595,20 @@ export function getMetaActivationChecklist(
 
   const steps = isCoexistence
     ? [
-        "حافظة أعمال ميتا (Meta Business Portfolio) باسم العيادة وتحت ملكيتها، مع إضافة بطاقة الدفع الخاصة بالعيادة داخل إعدادات فوترة ميتا.",
-        "إبقاء رقم العيادة الرسمي مفعّلاً على تطبيق WhatsApp Business في جوال الاستقبال الأساسي (مع فتح التطبيق مرة كل 13 يوماً على الأقل حسب سياسة ميتا).",
-        `عند التفعيل الرسمي بعد اعتماد النسخة التجريبية: دعوة مهندس الربط في رَدّك كـ Admin في حافظة أعمال ميتا على الإيميل ${email} (أو إتمام الربط معاً في جلسة مشاركة شاشة لمدة 15 دقيقة حسب راحة العيادة).`,
+        "حافظة أعمال ميتا (Meta Business Portfolio) باسم النشاط وتحت ملكيته، مع إضافة بطاقة الدفع الخاصة بالنشاط داخل إعدادات فوترة ميتا.",
+        "إبقاء رقم النشاط الرسمي مفعّلاً على تطبيق WhatsApp Business في الجوال الأساسي (مع فتح التطبيق مرة كل 13 يوماً على الأقل حسب سياسة ميتا).",
+        `عند التفعيل الرسمي بعد اعتماد النسخة التجريبية: دعوة مهندس الربط في رَدّك كـ Admin في حافظة أعمال ميتا على الإيميل ${email} (أو إتمام الربط معاً في جلسة مشاركة شاشة لمدة 15 دقيقة حسب راحتكم).`,
       ]
     : [
         "شريحة جوال سعودية جديدة جاهزة لاستقبال كود التفعيل (SMS أو مكالمة)، غير مفعّلة على تطبيق واتساب في الجوال (أو حذف حسابها من التطبيق قبل الربط مباشرة).",
-        "حافظة أعمال ميتا (Meta Business Portfolio) باسم العيادة وتحت ملكيتها + إضافة بطاقة الدفع الخاصة بالعيادة في فوترة ميتا + شعار العيادة الرسمي (Logo) بدقة واضحة.",
-        `عند التفعيل الرسمي بعد اعتماد النسخة التجريبية: دعوة مهندس الربط في رَدّك كـ Admin في حافظة أعمال ميتا على الإيميل ${email} (أو إتمام الربط معاً في جلسة مشاركة شاشة لمدة 15 دقيقة حسب راحة العيادة).`,
+        "حافظة أعمال ميتا (Meta Business Portfolio) باسم النشاط وتحت ملكيته + إضافة بطاقة الدفع الخاصة بالنشاط في فوترة ميتا + شعار النشاط الرسمي (Logo) بدقة واضحة.",
+        `عند التفعيل الرسمي بعد اعتماد النسخة التجريبية: دعوة مهندس الربط في رَدّك كـ Admin في حافظة أعمال ميتا على الإيميل ${email} (أو إتمام الربط معاً في جلسة مشاركة شاشة لمدة 15 دقيقة حسب راحتكم).`,
       ];
 
   return {
     mode,
     modeBadge: isCoexistence
-      ? "ربط رقم العيادة الحالي (Coexistence)"
+      ? "ربط رقم النشاط الحالي (Coexistence)"
       : "شريحة جديدة مخصصة للمساعد",
     title: "خطوات ومتطلبات الربط الرسمي على واتساب (بعد اعتماد النسخة التجريبية)",
     subtitle:
@@ -581,7 +616,7 @@ export function getMetaActivationChecklist(
     metaAdminEmail: email,
     steps,
     billingNote:
-      "شفافية فوترة ميتا: حساب ميتا وبطاقة الدفع يكونان باسم العيادة وتحت ملكيتها الكاملة؛ الردود التلقائية على رسائل واستفسارات المراجعين الواردة (خلال نافذة 24 ساعة) مجانية من ميتا، بينما المحادثات أو الحملات التي يبدأها النشاط التجاري نفسه خارج نافذة الـ 24 ساعة تُحتسب برسوم ميتا الرسمية مباشرة على حساب ميتا الخاص بالعيادة بدون أي عمولة من رَدّك.",
+      "شفافية فوترة ميتا: حساب ميتا وبطاقة الدفع يكونان باسم النشاط وتحت ملكيته الكاملة؛ أول 1,000 رد خدمة شهرياً (الردود على رسائل العملاء الواردة خلال نافذة 24 ساعة) مجاناً من ميتا، وما زاد عنها، وكذلك المحادثات أو الحملات التي يبدأها النشاط التجاري نفسه خارج نافذة الـ 24 ساعة، يُحتسب برسوم ميتا الرسمية مباشرة على حساب ميتا الخاص بالنشاط بدون أي عمولة من رَدّك.",
     updatesNote:
       "تحديث الأسعار والعروض لاحقاً: مجاني ومُدار بالكامل ضمن الاشتراك — في أي وقت ترسلون التعديل أو قائمة الأسعار المحدّثة عبر واتساب لفريق رَدّك ويُحدَّث خلال نفس يوم العمل، مع إيقاف تلقائي للعروض المؤقتة فور انتهاء تاريخها.",
   };

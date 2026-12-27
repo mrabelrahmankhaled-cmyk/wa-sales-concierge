@@ -41,7 +41,7 @@ import {
   WA_DEDUP_TTL_SECONDS,
 } from "../src/lib/inbox-store";
 import { loadStore, searchProducts } from "../src/lib/store";
-import { getMetaActivationChecklist } from "../src/lib/clinicOnboarding";
+import { getMetaActivationChecklist, parseClinicOnboardingInput } from "../src/lib/clinicOnboarding";
 import { isMetaPixelAllowedPath } from "../src/components/TrackingScripts";
 import {
   handleWhatsAppWebhookPost,
@@ -68,7 +68,7 @@ import {
   GET as inboxOnboardingGET,
 } from "../src/app/api/inbox/onboarding/route";
 import { POST as onboardPOST } from "../src/app/api/onboard/route";
-import { resetOnboardingMemoryStore } from "../src/lib/onboarding-pipeline";
+import { processClinicOnboardingIntake, resetOnboardingMemoryStore } from "../src/lib/onboarding-pipeline";
 
 const ENV_KEYS = [
   "NODE_ENV",
@@ -293,7 +293,7 @@ describe("11. Raddak B2B Sales Profile (raddak-sales)", () => {
     assert.ok(serialized.includes("890"));
     assert.ok(serialized.includes("1,500"));
     assert.ok(serialized.includes("3,000"));
-    assert.ok(serialized.includes("حساب ميتا الخاص بالعيادة"));
+    assert.ok(serialized.includes("حساب ميتا الخاص بالنشاط"));
     assert.ok(serialized.includes("24 ساعة"));
     assert.ok(serialized.includes("https://raddak.app/onboard"));
 
@@ -305,7 +305,7 @@ describe("11. Raddak B2B Sales Profile (raddak-sales)", () => {
       "مساعد رَدّك الذكي",
       "490 ريال/شهرياً",
       "890 ريال/شهرياً",
-      "لأول 5 عيادات فقط",
+      "لأول 5 أنشطة تجارية فقط",
       "1,500 ريال",
       "3,000 رد ذكي شهرياً",
       "المحادثات أو الحملات التي يبدأها النشاط التجاري نفسه",
@@ -313,15 +313,18 @@ describe("11. Raddak B2B Sales Profile (raddak-sales)", () => {
       "سؤال تأهيلي واحد فقط",
       "قبل أي دفع",
       "لا تذكر سقف",
-      "أسنان",
-      "تجميل وجلدية",
-      "يرد على مراجعينكم بالواتساب ويحجز لهم",
-      "ولا تخصص ثاني؟",
-      "يُمنع منعاً باتاً سؤال العميل عن \"اسم العيادة\" أو \"اسم المسؤول\" في أول رد",
+      "نشاطكم *متجر*، *مطعم*، *صالون*، *عيادة*، ولا نشاط ثاني؟",
+      "رَدّك يرد على عملائكم بالواتساب 24 ساعة، يجاوب على الأسعار والتفاصيل، ويستقبل الطلبات والحجوزات تلقائياً",
+      "أول 1,000 رد خدمة شهرياً مجاناً من ميتا",
+      "يُمنع منعاً باتاً سؤال العميل عن \"اسم النشاط\" أو \"اسم المسؤول\" في أول رد",
       "escalate_to_human",
       "**نص**",
     ]) {
       assert.ok(prompt.includes(expected), `raddak-sales prompt missing: ${expected}`);
+    }
+    for (const clinicOnly of ["أسنان", "تجميل وجلدية", "مراجع", "عيادتكم", "لأول 5 عيادات", "المجمعات الطبية"]) {
+      assert.equal(prompt.includes(clinicOnly), false, `raddak-sales prompt still clinic-only: ${clinicOnly}`);
+      assert.equal(serialized.includes(clinicOnly), false, `raddak-sales store still clinic-only: ${clinicOnly}`);
     }
   });
 
@@ -1792,6 +1795,7 @@ describe("18. VIP Clinic Onboarding Pipeline (/api/onboard, WhatsApp AI Tool, Me
                   id: "onb_1",
                   name: "capture_clinic_onboarding_lead",
                   args: {
+                    businessType: "clinic",
                     clinicName: "مجمع السمو الطبي",
                     city: "جدة",
                     workingHours: "10 ص - 10 م",
@@ -1824,6 +1828,57 @@ describe("18. VIP Clinic Onboarding Pipeline (/api/onboard, WhatsApp AI Tool, Me
     assert.ok(sentDocs[0].filename.endsWith("-intake.json"));
     assert.ok(sentDocs[0].caption.includes("مجمع السمو الطبي"));
     assert.ok(sentDocs[0].caption.includes("محادثة واتساب الذكية"));
+    assert.ok(sentDocs[0].caption.includes("<b>نوع النشاط:</b> عيادة"));
+  });
+
+  it("carries the business type to Telegram, keeps old intakes valid, and never writes it to config.json", async () => {
+    const submission = {
+      businessType: "store",
+      clinicName: "متجر لمسة",
+      city: "جدة",
+      branches: ["منطقة توصيل ".repeat(60)],
+      workingHours: "يومياً على مدار الساعة",
+      closedWeekdays: [],
+      cancellationPolicy: "الاستبدال خلال 7 أيام.",
+      whatsappMode: "coexistence",
+      pricingMode: "manual",
+      services: [{ name: "عباية كريب", price: 289 }],
+      approvedByClinic: true,
+      approverName: "نورة",
+      approverRole: "صاحبة المتجر",
+    };
+    const captions: string[] = [];
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      captions.push(String((init?.body as FormData).get("caption")));
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const { record } = await processClinicOnboardingIntake({
+      submission: parseClinicOnboardingInput({ submission }),
+      source: "web_form",
+      fetchImpl,
+    });
+    assert.equal(record.businessType, "store");
+    assert.equal(record.intakeFile.submission.businessType, "store");
+    assert.equal(JSON.stringify(record.config).includes("businessType"), false);
+    assert.ok(record.summaryText.includes("نوع النشاط: متجر إلكتروني"));
+    assert.ok(record.agentPrompt.includes("NOT a clinic"));
+    assert.ok(captions[0].includes("<b>نوع النشاط:</b> متجر إلكتروني"));
+    assert.ok(captions[0].includes("ليست عيادة"));
+    assert.ok(captions[0].length <= 1000, "caption must not be cut mid-tag");
+    assert.ok(captions[0].endsWith("</i>"));
+
+    // Intake files created before the field existed still parse and generate.
+    const { businessType: _dropped, ...legacy } = submission;
+    const old = await processClinicOnboardingIntake({
+      submission: parseClinicOnboardingInput({ submission: legacy }),
+      source: "web_form",
+      fetchImpl,
+    });
+    assert.equal(old.record.businessType, undefined);
+    assert.deepEqual(old.record.config, record.config);
+    assert.ok(captions[1].includes("غير محدد"));
+    assert.throws(() => parseClinicOnboardingInput({ submission: { ...submission, businessType: "bank" } }));
   });
 
   it("forwards inbound WhatsApp PDF price lists to Telegram sendDocument", async () => {
@@ -1939,13 +1994,13 @@ describe("19. Official Clinic Number Coexistence (smb_message_echoes) & Multi-Te
     }
   });
 
-  it("educates raddak-sales prompt on running on the clinic official number with AI + human coexistence", () => {
+  it("educates raddak-sales prompt on running on the business official number with AI + human coexistence", () => {
     const store = loadStore("raddak-sales", { bypassCache: true });
     const prompt = buildSystemPrompt(store);
-    assert.ok(prompt.includes("نفس رقم العيادة الرسمي"));
+    assert.ok(prompt.includes("نفس رقم النشاط الرسمي"));
     assert.ok(prompt.includes("WhatsApp Coexistence"));
     assert.ok(prompt.includes("13 يوماً"));
-    assert.ok(prompt.includes("صندوق محادثات الاستقبال السحابي الخاص بالعيادة"));
+    assert.ok(prompt.includes("صندوق المحادثات السحابي الخاص بالنشاط"));
   });
 
   it("auto-pauses AI on smb_message_echoes from clinic mobile app and auto-resumes after idle window", async () => {
@@ -2150,7 +2205,7 @@ describe("20. Managed Price Updates, Tailored Meta Activation Checklist & Meta B
     assert.ok(joinedSteps.includes("mohamedboody730@gmail.com"));
     assert.ok(joinedSteps.includes("15 دقيقة"));
     assert.ok(checklist.billingNote.includes("المحادثات أو الحملات التي يبدأها النشاط التجاري نفسه"));
-    assert.ok(checklist.billingNote.includes("حساب ميتا الخاص بالعيادة"));
+    assert.ok(checklist.billingNote.includes("حساب ميتا الخاص بالنشاط"));
     assert.ok(checklist.updatesNote.includes("نفس يوم العمل"));
     assert.ok(checklist.updatesNote.includes("إيقاف تلقائي للعروض المؤقتة"));
   });
@@ -2164,7 +2219,7 @@ describe("20. Managed Price Updates, Tailored Meta Activation Checklist & Meta B
     assert.ok(joinedSteps.includes("Logo"));
     assert.ok(joinedSteps.includes("ops@raddak.app"));
     assert.ok(!joinedSteps.includes("13 يوماً"));
-    assert.ok(checklist.billingNote.includes("حساب ميتا الخاص بالعيادة"));
+    assert.ok(checklist.billingNote.includes("حساب ميتا الخاص بالنشاط"));
     assert.ok(checklist.updatesNote.includes("نفس يوم العمل"));
   });
 
@@ -2177,7 +2232,7 @@ describe("20. Managed Price Updates, Tailored Meta Activation Checklist & Meta B
       "mohamedboody730@gmail.com",
       "15 دقيقة",
       "المحادثات أو الحملات التي يبدأها النشاط التجاري نفسه",
-      "حساب ميتا الخاص بالعيادة",
+      "حساب ميتا الخاص بالنشاط",
     ]) {
       assert.ok(prompt.includes(expected), `raddak-sales prompt missing: ${expected}`);
     }
@@ -2207,5 +2262,40 @@ describe("21. Meta Pixel B2B Compliance, autoConfig Disable & Patient-Demo Route
     assert.ok(src.includes("fbq.disablePushState = true;"));
     assert.ok(src.includes("raddak_b2b_whatsapp_contact"));
     assert.ok(src.includes("raddak_b2b_lead"));
+  });
+});
+
+describe("22. Public Marketing Pages Match the General-Business Message", () => {
+  const PUBLIC_FILES = [
+    "src/app/page.tsx",
+    "src/app/layout.tsx",
+    "src/app/opengraph-image.tsx",
+    "src/app/onboard/page.tsx",
+    "src/app/privacy/page.tsx",
+    "src/components/ClinicOnboardingForm.tsx",
+    ...fs
+      .readdirSync(path.join(process.cwd(), "src/components/landing"))
+      .map((name) => `src/components/landing/${name}`),
+  ];
+  const read = (file: string) => fs.readFileSync(path.join(process.cwd(), file), "utf8");
+
+  it("contains no medical or cosmetic-treatment wording that could classify the site as Health & Wellness", () => {
+    const forbidden =
+      /فيلر|بوتوكس|تبييض|مريض|مرضى|مراجع(?!ة)|(?<!ت)طبي(?!ع)|الطب|صحي(?!ح)|أسنان|جلدية|ليزر|عيادات التجميل|عيادتك|patient|dental|medical|beauty/i;
+    for (const file of PUBLIC_FILES) {
+      const hit = read(file).match(forbidden);
+      assert.equal(hit, null, `${file} contains "${hit?.[0]}"`);
+    }
+  });
+
+  it("describes a B2B SaaS with the approved launch offer", () => {
+    const page = read("src/app/page.tsx");
+    assert.ok(page.includes('applicationCategory: "BusinessApplication"'));
+    assert.ok(page.includes('price: "490"') && page.includes('priceCurrency: "SAR"'));
+    const offer = read("src/components/landing/LaunchOffer.tsx");
+    for (const fact of ["490", "890", "1,500", "3,000", "1,000", "لأول 5 أنشطة تجارية", "24 ساعة"]) {
+      assert.ok(offer.includes(fact), `offer missing ${fact}`);
+    }
+    assert.ok(read("src/app/onboard/page.tsx").includes("استمارة تفعيل نشاطك"));
   });
 });

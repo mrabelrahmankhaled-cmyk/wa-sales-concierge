@@ -5,11 +5,11 @@ import HeroConversation from "@/components/landing/HeroConversation";
 import { AnnouncementBar, HeroOffer, OFFER } from "@/components/landing/LaunchOffer";
 import SiteHeader from "@/components/landing/SiteHeader";
 import { plexArabic } from "@/components/landing/fonts";
+import { SITE_DESCRIPTION, SITE_TITLE } from "@/components/landing/seo";
 import { WHATSAPP_DISPLAY, WHATSAPP_URL } from "@/components/landing/tokens";
 
-const TITLE = "رَدّك | موظف واتساب ذكي للعيادات وحجز المواعيد بالذكاء الاصطناعي في السعودية";
-const DESCRIPTION =
-  "موظف واتساب ذكي للعيادات ورد تلقائي واتساب لعيادات الأسنان والتجميل بالسعودية باللهجة السعودية 24/7؛ حجز مواعيد العيادات بالذكاء الاصطناعي وإرسالها للاستقبال. جرّبه مجاناً.";
+const TITLE = SITE_TITLE;
+const DESCRIPTION = SITE_DESCRIPTION;
 
 const JSON_LD = {
   "@context": "https://schema.org",
@@ -20,6 +20,7 @@ const JSON_LD = {
       name: "رَدّك | Raddak",
       url: "https://raddak.app",
       logo: "https://raddak.app/icon",
+      description: DESCRIPTION,
       areaServed: { "@type": "Country", name: "Saudi Arabia" },
       contactPoint: {
         "@type": "ContactPoint",
@@ -40,8 +41,10 @@ const JSON_LD = {
     {
       "@type": "SoftwareApplication",
       "@id": "https://raddak.app/#software",
-      name: "رَدّك — موظف واتساب الذكي للعيادات",
+      name: "رَدّك — أتمتة خدمة عملاء ومبيعات واتساب للأنشطة التجارية",
       applicationCategory: "BusinessApplication",
+      applicationSubCategory: "WhatsApp customer service and sales automation (B2B SaaS)",
+      audience: { "@type": "BusinessAudience", audienceType: "الأنشطة التجارية" },
       operatingSystem: "Web, WhatsApp Cloud API",
       inLanguage: "ar-SA",
       description: DESCRIPTION,
@@ -76,38 +79,40 @@ export const metadata: Metadata = {
 
 const SERVICES = [
   {
-    title: "رد فوري باللهجة السعودية 24/7",
-    body: "يجيب على استفسارات الأسعار، العروض، الفروع، وساعات الدوام بنفس أسلوب عيادتكم حتى خارج أوقات العمل.",
+    title: "رد في ثوانٍ بلهجة عميلك 24/7",
+    body: "يجاوب على الأسعار والتوفر والعروض والفروع وأوقات الدوام بأسلوب نشاطكم، حتى آخر الليل وفي الإجازات.",
   },
   {
-    title: "حجوزات منظمة لفريق الاستقبال",
-    body: "يجمع اسم المراجع ورقم الجوال والخدمة والوقت المفضل، ويرسلها مباشرة إلى شيت وإيميل الاستقبال لتأكيد الموعد.",
+    title: "يستقبل الطلبات والحجوزات",
+    body: "يجمع اسم العميل ورقم جواله وتفاصيل الطلب أو الموعد، ويسلّمها لفريقكم مرتبة وجاهزة للتأكيد.",
   },
   {
-    title: "بياناتكم وحسابكم بيد العيادة",
-    body: "التشغيل يتم على رقم الواتساب وحساب ميتا الخاص بعيادتكم، وبيانات الحجز تصل لفريق العيادة فقط.",
+    title: "بياناتكم وحسابكم ملككم",
+    body: "التشغيل على رقم واتساب وحساب ميتا الخاصين بنشاطكم، وبيانات عملائكم تصل لفريقكم فقط.",
   },
   {
-    title: "تجهيز سريع بدون تعقيد تقني",
-    body: "نعدّ المساعد بأسعار وفروع عيادتكم ونشغّله بالكامل عن بُعد مع دعم فني مستمر.",
+    title: "تجهيز بدون تعقيد تقني",
+    body: "فريق رَدّك يجهّز المساعد بمنتجاتكم وأسعاركم ومواعيدكم ويشغّله عن بُعد، مع دعم فني مستمر.",
   },
 ];
+
+const BUSINESS_TYPES = ["المتاجر", "المطاعم", "الصالونات", "العيادات", "وأي نشاط على واتساب"];
 
 const STEPS = [
   {
     n: "01",
-    title: "تعبئة استمارة العيادة",
-    body: "تشاركونا قائمة الخدمات والأسعار والفروع وساعات الدوام عبر الاستمارة خلال دقائق.",
+    title: "اربط واتساب نشاطك",
+    body: "على رقمكم الحالي أو رقم جديد مخصص، وفريق رَدّك يتولى الإعداد معكم خطوة بخطوة.",
   },
   {
     n: "02",
-    title: "نسخة تجريبية حية خلال 24 ساعة",
-    body: "نجهز لكم نموذجاً تفاعلياً ببيانات عيادتكم لتجربته بأنفسكم قبل أي التزام.",
+    title: "زوّده بمعلومات نشاطك",
+    body: "منتجاتكم أو خدماتكم وأسعاركم ومواعيدكم، عبر استمارة تاخذ دقائق أو ملف ترسلونه على واتساب.",
   },
   {
     n: "03",
-    title: "الربط والتشغيل الرسمي",
-    body: "نربط النظام برقم واتساب العيادة وشيت وإيميل الاستقبال ليبدأ استقبال الحجوزات فوراً.",
+    title: "يبدأ يرد ويبيع عنك",
+    body: "يجاوب عملاءكم ويستقبل الطلبات والحجوزات تلقائياً على مدار الساعة، وفريقكم يتدخل متى ما أراد.",
   },
 ];
 
@@ -131,15 +136,25 @@ export default function HomePage() {
         <section className="mx-auto grid max-w-6xl items-center gap-12 px-5 pb-16 pt-8 sm:px-8 md:pt-16 lg:grid-cols-[1.05fr_1fr] lg:gap-16 lg:pb-24 lg:pt-14">
           <div>
             <h1 className="max-w-[16ch] text-[2.1rem] font-bold leading-[1.3] sm:text-5xl sm:leading-[1.25]">
-              لا تترك استفسارات الواتساب تنتظر حتى الصباح
+              موظف واتساب ذكي يرد عن نشاطك 24 ساعة
             </h1>
-            <p className="mt-5 max-w-[58ch] text-[17px] leading-[1.95] text-[#4D615A] sm:text-lg">
-              رَدّك مساعد حجز ذكي لعيادات التجميل والأسنان في السعودية؛ يرد على المراجعين باللهجة السعودية خلال
-              ثوانٍ على مدار الساعة، ويجمع بيانات الحجز كاملة ليصل طلب الموعد مباشرة إلى شيت وإيميل الاستقبال.
+            <ul aria-label="الأنشطة التي نخدمها" className="mt-4 flex flex-wrap gap-2">
+              {BUSINESS_TYPES.map((type) => (
+                <li
+                  key={type}
+                  className="rounded-md border border-[#E3EAE7] bg-[#F6F8F7] px-3 py-1 text-sm font-medium text-[#063B2C]"
+                >
+                  {type}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-4 max-w-[58ch] text-base leading-[1.85] text-[#4D615A] sm:text-lg sm:leading-[1.95]">
+              يرد على عملائك في ثوانٍ وبلهجتهم، ويستقبل الطلبات والحجوزات تلقائياً. بدون راتب ولا إجازات ولا دوام 8
+              ساعات.
             </p>
-            <div className="mt-8 flex flex-col gap-3 sm:flex-row">
+            <div className="mt-6 flex flex-col gap-3 sm:flex-row">
               <Link href="/onboard" className={btnPrimary}>
-                سجّل بيانات عيادتك لتجربة مجانية
+                سجّل بيانات نشاطك لتجربة مجانية
               </Link>
               <a href={WHATSAPP_URL} target="_blank" rel="noopener noreferrer" className={btnSecondary}>
                 تواصل عبر واتساب
@@ -155,9 +170,9 @@ export default function HomePage() {
         <section id="service" className="scroll-mt-28 border-t border-[#E3EAE7] bg-[#F6F8F7] md:scroll-mt-20">
           <div className="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
             <div className="max-w-2xl">
-              <h2 className="text-3xl font-bold leading-snug sm:text-[2.1rem]">ما الذي يقدمه رَدّك لعيادتكم</h2>
+              <h2 className="text-3xl font-bold leading-snug sm:text-[2.1rem]">ما الذي يقدمه رَدّك لنشاطكم</h2>
               <p className="mt-4 max-w-[60ch] text-[17px] leading-[1.9] text-[#4D615A]">
-                موظفة استقبال رقمية على واتساب، تعمل من قائمة أسعار عيادتكم المعتمدة فقط، وتسلّم فريقكم طلبات حجز
+                موظف خدمة عملاء ومبيعات على واتساب، يلتزم بمنتجاتكم وأسعاركم المعتمدة فقط، ويسلّم فريقكم طلبات وحجوزات
                 جاهزة للتأكيد.
               </p>
             </div>
@@ -181,7 +196,7 @@ export default function HomePage() {
           <div className="mx-auto max-w-6xl px-5 py-20 sm:px-8 lg:py-24">
             <h2 className="text-3xl font-bold leading-snug sm:text-[2.1rem]">آلية العمل</h2>
             <p className="mt-4 max-w-[60ch] text-[17px] leading-[1.9] text-[#4D615A]">
-              ثلاث خطوات من الاستمارة إلى أول حجز حقيقي على رقم عيادتكم.
+              ثلاث خطوات بسيطة، وقبل أي دفع نجهّز لكم خلال 24 ساعة نسخة تجريبية حية ببيانات نشاطكم.
             </p>
 
             <ol className="mt-12 grid gap-10 md:grid-cols-3 md:gap-0">
@@ -207,14 +222,14 @@ export default function HomePage() {
             <div className="flex flex-col gap-8 border border-[#C9A44C]/45 px-6 py-10 sm:px-10 md:flex-row md:items-center md:justify-between lg:px-14">
               <div className="max-w-[56ch]">
                 <h2 className="text-2xl font-bold leading-snug text-white sm:text-3xl">
-                  جرّب رَدّك بأسعار وفروع عيادتك قبل الاشتراك
+                  جرّب رَدّك ببيانات نشاطك قبل الاشتراك
                 </h2>
                 <p className="mt-4 text-lg font-semibold leading-relaxed text-[#E5CC8C]">
-                  490 ريال/شهرياً بدلاً من 890 ريال مع تأسيس مجاني لأول 5 عيادات
+                  490 ريال/شهرياً بدلاً من 890 ريال/شهرياً مع تأسيس مجاني لأول 5 أنشطة تجارية
                 </p>
                 <p className="mt-4 text-[17px] leading-[1.9] text-white/75">
-                  عبّوا استمارة العيادة، ونجهّز لكم خلال 24 ساعة نسخة تجريبية مجانية تعمل بخدماتكم وأسعاركم وفروعكم
-                  الفعلية، تجربونها بأنفسكم قبل أي التزام.
+                  عبّوا استمارة النشاط، ونجهّز لكم خلال 24 ساعة نسخة تجريبية مجانية تعمل بمنتجاتكم أو خدماتكم وأسعاركم
+                  الفعلية، تجربونها بأنفسكم قبل أي دفع.
                 </p>
                 <p className="mt-3 text-sm leading-relaxed text-white/55">{OFFER.scopeNote}</p>
               </div>
@@ -234,11 +249,11 @@ export default function HomePage() {
             <div>
               <h2 className="text-3xl font-bold leading-snug sm:text-[2.1rem]">تواصل معنا</h2>
               <p className="mt-4 max-w-[56ch] text-[17px] leading-[1.9] text-[#4D615A]">
-                لأي استفسار عن رَدّك أو لترتيب التجربة المجانية لعيادتكم، راسلونا مباشرة على واتساب أو ابدأوا
+                لأي استفسار عن رَدّك أو لترتيب التجربة المجانية لنشاطكم، راسلونا مباشرة على واتساب أو ابدأوا
                 بتعبئة الاستمارة.
               </p>
               <p className="mt-6 text-sm leading-relaxed text-[#4D615A]">
-                نخدم عيادات التجميل والأسنان في المملكة العربية السعودية — التشغيل والدعم الفني عن بُعد.
+                نخدم المتاجر والمطاعم والصالونات والعيادات وكل نشاط تجاري على واتساب في السعودية. التشغيل والدعم الفني عن بُعد.
               </p>
             </div>
 
@@ -255,7 +270,7 @@ export default function HomePage() {
                 </span>
               </a>
               <Link href="/onboard" className={btnPrimary}>
-                استمارة تفعيل العيادة
+                استمارة تفعيل نشاطك
               </Link>
             </div>
           </div>
