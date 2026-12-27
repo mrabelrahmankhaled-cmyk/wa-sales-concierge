@@ -156,6 +156,10 @@ function describePausedReason(reason: PausedReason): string {
       return "متوقف تلقائياً (رد من جوال العيادة)";
     case "manual":
       return "متوقف يدوياً";
+    case "spam_guard":
+      return "متوقف تلقائياً (روابط عشوائية)";
+    case "daily_cap":
+      return "متوقف تلقائياً (تجاوز الحد اليومي)";
     default:
       return "متوقف";
   }
@@ -1544,6 +1548,13 @@ export default function InboxClient({
                   </div>
                 ) : (
                   messages.map((msg) => {
+                    if (msg.sender === "system") {
+                      return (
+                        <p key={msg.id} className="text-center text-[11px] text-[#4D615A]">
+                          {msg.text}
+                        </p>
+                      );
+                    }
                     const isCustomer = msg.sender === "customer";
                     const isHuman = msg.sender === "human";
                     return (

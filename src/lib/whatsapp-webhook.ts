@@ -1,5 +1,16 @@
 import { z } from "zod";
 import {
+  addSpamStrike,
+  buildDailyCapReply,
+  DAILY_CAP_NOTE,
+  hasBusinessIntent,
+  isSocialLinkSpam,
+  resetDailyAiReplies,
+  SPAM_FIRST_REPLY,
+  SPAM_PAUSED_NOTE,
+  takeDailyAiReply,
+} from "./abuseGuard";
+import {
   buildWhatsAppDelayFallbackReply,
   clearSessionHistory,
   detachWhatsappUrlPunctuation,
@@ -21,6 +32,7 @@ import {
   normalizeWhatsAppPhone,
   recordInboundMessage,
   recordOutboundMessage,
+  recordSystemNote,
   resetInboxMemoryStore,
   setInboxMessageReaction,
   updateInboxConversationState,
@@ -780,6 +792,8 @@ export async function handleWhatsAppWebhookPost(
         slug: tenant.slug,
         status: "ai_paused",
       });
+      // Already blocked for random links: keep the message in /inbox without alerting the team each time.
+      if (conversation.pausedReason === "spam_guard" && isText && isSocialLinkSpam(inboundText)) continue;
       let mediaForwarded = false;
       if (!isText && msg.mediaId && isTelegramConfigured()) {
         const fwd = await forwardWhatsAppMediaToTelegram({
@@ -875,12 +889,85 @@ export async function handleWhatsAppWebhookPost(
       continue;
     }
 
+    // Zero-token guard. Links are filtered on Raddak's own sales number only: a store's customer may
+    // legitimately send a reel to ask about a product. Known leads (earlier business intent) are exempt.
+    const isRaddakSales = isRaddakSalesStore(store.config);
+    const isLinkSpam =
+      isRaddakSales &&
+      isSocialLinkSpam(inboundText) &&
+      !priorInboxMsgs.some((m) => m.sender === "customer" && hasBusinessIntent(m.text));
+    const strikes = isLinkSpam ? await addSpamStrike(msg.from, scopedOpts) : 0;
+    const withinDailyCap = isLinkSpam || (await takeDailyAiReply(msg.from, scopedOpts));
+
+    if (strikes >= 2) {
+      await updateInboxConversationState(msg.from, { aiPaused: true, pausedReason: "spam_guard" }, scopedOpts);
+      await recordSystemNote(msg.from, SPAM_PAUSED_NOTE, scopedOpts);
+      logSafe("info", "whatsapp_turn", { slug: tenant.slug, status: "spam_paused", count: strikes });
+      await notifyTelegramInboundAlert({
+        storeSlug: tenant.slug,
+        phone: conversation.phone,
+        customerName: conversation.customerName,
+        inboundText: `${inboundText}\n\n${SPAM_PAUSED_NOTE}`,
+        aiPaused: true,
+        handedOff: false,
+        isNewLead,
+        isMedia: false,
+        lastPriorTimestamp,
+        fetchImpl: deps?.fetchImpl,
+      });
+      continue;
+    }
+
+    if (isLinkSpam || !withinDailyCap) {
+      const reply = isLinkSpam ? SPAM_FIRST_REPLY : buildDailyCapReply(isRaddakSales);
+      const capped = !isLinkSpam;
+      const sendRes = await send(reply);
+      await recordOutboundMessage(
+        {
+          phone: msg.from,
+          storeSlug: tenant.slug,
+          sender: "ai",
+          text: reply,
+          waMessageId: sendRes.waMessageId,
+          handedOff: capped,
+          pauseAi: capped,
+          pausedReason: capped ? "daily_cap" : undefined,
+          phoneNumberId: tenant.phoneNumberId,
+        },
+        scopedOpts
+      );
+      if (capped) {
+        await recordSystemNote(msg.from, DAILY_CAP_NOTE, scopedOpts);
+        // When the team resumes the assistant, this number gets a fresh allowance.
+        await resetDailyAiReplies(msg.from, scopedOpts);
+      }
+      replies.push({ to: msg.from, reply, handedOff: capped });
+      logSafe("info", "whatsapp_turn", {
+        slug: tenant.slug,
+        status: capped ? "daily_cap_paused" : "spam_static_reply",
+      });
+      await notifyTelegramInboundAlert({
+        storeSlug: tenant.slug,
+        phone: conversation.phone,
+        customerName: conversation.customerName,
+        inboundText,
+        aiReply: reply,
+        aiPaused: capped,
+        handedOff: capped,
+        isNewLead,
+        isMedia: false,
+        lastPriorTimestamp,
+        fetchImpl: deps?.fetchImpl,
+      });
+      continue;
+    }
+
     // Session per tenant number + sender so different tenants never share history.
     const conversationId = `wa:${tenant.phoneNumberId}:${msg.from}`;
     const hasWarmSession = getSessionTurns(tenant.slug, conversationId).length > 0;
     const historyMessages =
       !hasWarmSession && priorInboxMsgs.length > 0
-        ? priorInboxMsgs.map((m) => ({
+        ? priorInboxMsgs.filter((m) => m.sender !== "system").map((m) => ({
             role: m.sender === "customer" ? ("user" as const) : ("model" as const),
             text: m.text,
           }))
@@ -948,6 +1035,10 @@ export async function handleWhatsAppWebhookPost(
       scopedOpts
     );
     replies.push({ to: msg.from, reply, handedOff });
+
+    if (agentResult?.booking || agentResult?.onboardingLead) {
+      await resetDailyAiReplies(msg.from, scopedOpts);
+    }
 
     if (agentResult?.booking) {
       await notifyBookingFromAgentResult({

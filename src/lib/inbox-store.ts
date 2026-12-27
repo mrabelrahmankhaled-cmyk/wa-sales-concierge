@@ -6,8 +6,9 @@ const REDIS_TIMEOUT_MS = 3_000;
 const CONVS_INDEX_KEY = "raddak:convs:index";
 
 export type InboxStorageMode = "redis" | "memory";
-export type PausedReason = "manual" | "escalated" | "human_replied" | "coexistence_app" | null;
-export type InboxMessageSender = "customer" | "ai" | "human";
+export type PausedReason = "manual" | "escalated" | "human_replied" | "coexistence_app" | "spam_guard" | "daily_cap" | null;
+/** "system" notes are visible in /inbox only: never sent to the customer or the model. */
+export type InboxMessageSender = "customer" | "ai" | "human" | "system";
 
 export interface InboxConversation {
   phone: string;
@@ -54,11 +55,13 @@ export interface InboxStoreOptions {
 const memoryConversations = new Map<string, InboxConversation>();
 const memoryMessages = new Map<string, InboxMessage[]>();
 const memoryDedup = new Map<string, number>(); // waMessageId -> expiresAtMs
+const memoryCounters = new Map<string, { count: number; expiresAt: number }>();
 
 export function resetInboxMemoryStore(): void {
   memoryConversations.clear();
   memoryMessages.clear();
   memoryDedup.clear();
+  memoryCounters.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -236,6 +239,48 @@ export async function claimWaMessageId(
   }
   memoryDedup.set(cleanId, nowMs + ttl * 1000);
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Short-lived per-number counters (abuse guard)
+// ---------------------------------------------------------------------------
+function counterKey(name: string, phone: string, storeSlug?: string): string {
+  const id = normalizeWhatsAppPhone(phone) || phone.trim();
+  return `raddak:guard:${name}:${normalizeScopeSlug(storeSlug) || "raddak-sales"}:${id}`;
+}
+
+/** Adds one to a counter that expires `ttlSeconds` after its first increment, and returns the new value. */
+export async function incrementInboxCounter(
+  name: string,
+  phone: string,
+  ttlSeconds: number,
+  options?: InboxStoreOptions
+): Promise<number> {
+  const key = counterKey(name, phone, options?.storeSlug);
+  if (getRedisConfig()) {
+    // SET NX first, so the key always carries its expiry before it is incremented.
+    await redisCommand(["SET", key, 0, "EX", ttlSeconds, "NX"], options);
+    const remote = await redisCommand(["INCR", key], options);
+    if (remote.ok && typeof remote.result === "number") return remote.result;
+  }
+
+  const now = Date.now();
+  if (memoryCounters.size > 5000) {
+    for (const [k, c] of memoryCounters) if (c.expiresAt <= now) memoryCounters.delete(k);
+  }
+  const current = memoryCounters.get(key);
+  const next =
+    current && current.expiresAt > now
+      ? { ...current, count: current.count + 1 }
+      : { count: 1, expiresAt: now + ttlSeconds * 1000 };
+  memoryCounters.set(key, next);
+  return next.count;
+}
+
+export async function resetInboxCounter(name: string, phone: string, options?: InboxStoreOptions): Promise<void> {
+  const key = counterKey(name, phone, options?.storeSlug);
+  memoryCounters.delete(key);
+  if (getRedisConfig()) await redisCommand(["DEL", key], options);
 }
 
 // ---------------------------------------------------------------------------
@@ -501,6 +546,17 @@ export async function recordOutboundMessage(
   await appendMessage(normPhone, message, scopedOpts);
   await saveConversation(conversation, nowDate.getTime(), scopedOpts);
   return { conversation: cloneConversation(conversation), message };
+}
+
+/** Adds a note to the conversation thread for the team. The list preview keeps the customer's last message. */
+export async function recordSystemNote(phone: string, text: string, options?: InboxStoreOptions): Promise<void> {
+  const normPhone = normalizeWhatsAppPhone(phone);
+  if (!normPhone) return;
+  await appendMessage(
+    normPhone,
+    { id: createMessageId(), phone: normPhone, sender: "system", text, timestamp: new Date().toISOString() },
+    options
+  );
 }
 
 export async function updateInboxConversationState(
