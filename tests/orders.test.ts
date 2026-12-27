@@ -96,7 +96,10 @@ const ready = libPromise.then((lib) => {
 
 after(() => {
   process.chdir(repoRoot);
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  // Windows can briefly lock new files (antivirus, indexer): retry, and never fail the run over a temp folder.
+  try {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch {}
 });
 
 let msgSeq = 0;

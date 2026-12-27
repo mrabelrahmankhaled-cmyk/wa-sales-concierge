@@ -90,12 +90,12 @@ export default function HeroConversation() {
               جاهز للتأكيد
             </span>
           </div>
-          <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#E3EAE7] bg-[#E3EAE7] sm:grid-cols-4">
+          <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#E3EAE7] bg-[#E3EAE7] sm:grid-cols-[1.05fr_1fr_0.75fr_1.3fr]">
             {ORDER_ROW.map(([label, value, ltr]) => (
               <div key={label} className="bg-white px-2.5 py-2">
                 <dt className="text-[10px] text-[#4D615A]">{label}</dt>
                 <dd
-                  className={`mt-0.5 break-words text-[12px] leading-snug font-medium text-[#04251C] ${ltr ? "text-right" : ""}`}
+                  className={`mt-0.5 text-[12px] leading-snug font-medium text-[#04251C] ${ltr ? "whitespace-nowrap text-right tabular-nums" : "break-words"}`}
                   dir={ltr ? "ltr" : undefined}
                 >
                   {value}

@@ -292,7 +292,7 @@ describe("11. Raddak B2B Sales Profile (raddak-sales)", () => {
     assert.ok(serialized.includes("490"));
     assert.ok(serialized.includes("890"));
     assert.ok(serialized.includes("1,500"));
-    assert.ok(serialized.includes("3,000"));
+    assert.ok(serialized.includes("10,000"));
     assert.ok(serialized.includes("حساب ميتا الخاص بالنشاط"));
     assert.ok(serialized.includes("24 ساعة"));
     assert.ok(serialized.includes("https://raddak.app/onboard"));
@@ -307,7 +307,7 @@ describe("11. Raddak B2B Sales Profile (raddak-sales)", () => {
       "890 ريال/شهرياً",
       "لأول 5 أنشطة تجارية فقط",
       "1,500 ريال",
-      "3,000 رد ذكي شهرياً",
+      "10,000 رد ذكي شهرياً",
       "المحادثات أو الحملات التي يبدأها النشاط التجاري نفسه",
       "https://raddak.app/onboard",
       "سؤال تأهيلي واحد فقط",
@@ -2296,7 +2296,7 @@ describe("22. Public Marketing Pages Match the General-Business Message", () => 
     assert.ok(page.includes('applicationCategory: "BusinessApplication"'));
     assert.ok(page.includes('price: "490"') && page.includes('priceCurrency: "SAR"'));
     const offer = read("src/components/landing/LaunchOffer.tsx");
-    for (const fact of ["490", "890", "1,500", "3,000", "1,000", "لأول 5 أنشطة تجارية", "24 ساعة"]) {
+    for (const fact of ["490", "890", "1,500", "10,000", "1,000", "لأول 5 أنشطة تجارية", "24 ساعة"]) {
       assert.ok(offer.includes(fact), `offer missing ${fact}`);
     }
     assert.ok(read("src/app/onboard/page.tsx").includes("استمارة تفعيل نشاطك"));
