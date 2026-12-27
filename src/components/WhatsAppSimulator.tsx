@@ -11,6 +11,7 @@ interface ChatMessage {
   toolCalls?: ToolCallTrace[];
   handedOff?: boolean;
   booking?: { referenceId: string; resolvedDate: string; kind?: string };
+  rateLimited?: boolean;
   modelUsed?: string;
   debugError?: string;
 }
@@ -322,6 +323,24 @@ export default function WhatsAppSimulator({
 
       const data = await response.json().catch(() => null);
 
+      if (response.status === 429 || data?.error === "rate_limited") {
+        const limitText =
+          typeof data?.message === "string" && data.message.trim()
+            ? data.message.trim()
+            : "وصلت للحد الأقصى لتجربة المساعد الذكي اليوم. لتجربة كاملة ببيانات نشاطك، تواصل معنا مباشرة عبر واتساب أو سجّل في صفحة التفعيل.";
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `rl_${Date.now()}`,
+            sender: "bot",
+            text: limitText,
+            timestamp: formatCurrentTime(),
+            rateLimited: true,
+          },
+        ]);
+        return;
+      }
+
       if (!response.ok || !data?.reply) {
         setErrorBanner(
           data?.reason === "message_too_long" && typeof data.error === "string"
@@ -586,6 +605,26 @@ export default function WhatsAppSimulator({
                             {msg.booking.referenceId}
                           </span>
                         </span>
+                      </div>
+                    )}
+
+                    {/* Graceful CTA when web demo IP rate limit is reached */}
+                    {msg.rateLimited && (
+                      <div className="mt-2.5 pt-2 border-t border-emerald-200/80 flex flex-wrap items-center gap-2">
+                        <a
+                          href="/onboard"
+                          className="inline-flex items-center gap-1 rounded-full bg-[#075e54] hover:bg-[#064e46] px-3 py-1 text-[11px] font-semibold text-white transition"
+                        >
+                          📋 صفحة التفعيل
+                        </a>
+                        <a
+                          href="https://wa.me/966594149566"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-full border border-[#075e54]/30 bg-emerald-50 hover:bg-emerald-100 px-3 py-1 text-[11px] font-semibold text-[#075e54] transition"
+                        >
+                          💬 تواصل عبر واتساب
+                        </a>
                       </div>
                     )}
 

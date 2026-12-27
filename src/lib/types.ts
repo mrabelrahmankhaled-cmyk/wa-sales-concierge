@@ -233,6 +233,10 @@ export interface SalesAgentResult {
   booking?: BookingConfirmation;
   /** Present when `capture_clinic_onboarding_lead` succeeded on this turn (`raddak-sales`). */
   onboardingLead?: OnboardingLeadConfirmation;
+  /** True when `close_off_topic_conversation` triggered on persistent off-topic turns. */
+  closedOffTopic?: boolean;
+  /** Concise Arabic reason passed to `close_off_topic_conversation`. */
+  offTopicReason?: string;
   modelUsed: string;
   debugError?: string;
 }

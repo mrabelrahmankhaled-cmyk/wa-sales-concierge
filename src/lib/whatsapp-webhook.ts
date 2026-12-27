@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   addSpamStrike,
   buildDailyCapReply,
+  buildOffTopicPausedNote,
   DAILY_CAP_NOTE,
   hasBusinessIntent,
   isSocialLinkSpam,
@@ -792,8 +793,9 @@ export async function handleWhatsAppWebhookPost(
         slug: tenant.slug,
         status: "ai_paused",
       });
-      // Already blocked for random links: keep the message in /inbox without alerting the team each time.
+      // Already blocked for random links or persistent off-topic chat: keep in /inbox silently.
       if (conversation.pausedReason === "spam_guard" && isText && isSocialLinkSpam(inboundText)) continue;
+      if (conversation.pausedReason === "off_topic" && isText && !hasBusinessIntent(inboundText)) continue;
       let mediaForwarded = false;
       if (!isText && msg.mediaId && isTelegramConfigured()) {
         const fwd = await forwardWhatsAppMediaToTelegram({
@@ -1018,6 +1020,18 @@ export async function handleWhatsAppWebhookPost(
       });
     }
 
+    const closedOffTopic =
+      Boolean(agentResult?.closedOffTopic) &&
+      !handedOff &&
+      !agentResult?.booking &&
+      !agentResult?.onboardingLead;
+    const shouldPauseAi = handedOff || closedOffTopic;
+    const pausedReason = handedOff
+      ? "escalated"
+      : closedOffTopic
+        ? "off_topic"
+        : undefined;
+
     const sendRes = await send(reply);
     await recordOutboundMessage(
       {
@@ -1028,12 +1042,16 @@ export async function handleWhatsAppWebhookPost(
         waMessageId: sendRes.waMessageId,
         handedOff,
         modelUsed: agentResult?.modelUsed,
-        pauseAi: handedOff,
-        pausedReason: handedOff ? "escalated" : undefined,
+        pauseAi: shouldPauseAi,
+        pausedReason,
         phoneNumberId: tenant.phoneNumberId,
       },
       scopedOpts
     );
+    if (closedOffTopic) {
+      await recordSystemNote(msg.from, buildOffTopicPausedNote(agentResult?.offTopicReason), scopedOpts);
+      logSafe("info", "whatsapp_turn", { slug: tenant.slug, status: "off_topic_paused" });
+    }
     replies.push({ to: msg.from, reply, handedOff });
 
     if (agentResult?.booking || agentResult?.onboardingLead) {
@@ -1077,20 +1095,22 @@ export async function handleWhatsAppWebhookPost(
       }
     }
 
-    await notifyTelegramInboundAlert({
-      storeSlug: tenant.slug,
-      phone: conversation.phone,
-      customerName: conversation.customerName,
-      inboundText,
-      aiReply: reply,
-      aiPaused: handedOff,
-      handedOff,
-      hasBooking: Boolean(agentResult?.booking),
-      isNewLead,
-      isMedia: false,
-      lastPriorTimestamp,
-      fetchImpl: deps?.fetchImpl,
-    });
+    if (!closedOffTopic) {
+      await notifyTelegramInboundAlert({
+        storeSlug: tenant.slug,
+        phone: conversation.phone,
+        customerName: conversation.customerName,
+        inboundText,
+        aiReply: reply,
+        aiPaused: handedOff,
+        handedOff,
+        hasBooking: Boolean(agentResult?.booking),
+        isNewLead,
+        isMedia: false,
+        lastPriorTimestamp,
+        fetchImpl: deps?.fetchImpl,
+      });
+    }
   }
 
   return { processed, duplicatesIgnored, skipped, replies };

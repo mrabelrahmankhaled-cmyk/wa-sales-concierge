@@ -6,7 +6,15 @@ const REDIS_TIMEOUT_MS = 3_000;
 const CONVS_INDEX_KEY = "raddak:convs:index";
 
 export type InboxStorageMode = "redis" | "memory";
-export type PausedReason = "manual" | "escalated" | "human_replied" | "coexistence_app" | "spam_guard" | "daily_cap" | null;
+export type PausedReason =
+  | "manual"
+  | "escalated"
+  | "human_replied"
+  | "coexistence_app"
+  | "spam_guard"
+  | "daily_cap"
+  | "off_topic"
+  | null;
 /** "system" notes are visible in /inbox only: never sent to the customer or the model. */
 export type InboxMessageSender = "customer" | "ai" | "human" | "system";
 

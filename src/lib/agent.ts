@@ -8,6 +8,7 @@ import {
 import {
   buildBusinessReply,
   buildBusinessSystemPrompt,
+  CLOSE_OFF_TOPIC_TOOL_DECLARATION,
   LEAD_TOOL_DECLARATIONS,
   ORDER_TOOL_DECLARATIONS,
 } from "./businessAgent";
@@ -485,6 +486,7 @@ export const SALES_TOOL_DECLARATIONS: FunctionDeclaration[] = [
       required: ["reason", "customerSummary"],
     },
   },
+  CLOSE_OFF_TOPIC_TOOL_DECLARATION,
 ];
 
 /**
@@ -579,6 +581,7 @@ export const CLINIC_TOOL_DECLARATIONS: FunctionDeclaration[] = [
       required: ["patientName", "phone", "serviceName", "branch", "preferredDay", "preferredTimeSlot"],
     },
   },
+  CLOSE_OFF_TOPIC_TOOL_DECLARATION,
 ];
 
 /**
@@ -706,6 +709,7 @@ export const RADDAK_SALES_TOOL_DECLARATIONS: FunctionDeclaration[] = [
       required: ["clinicName", "city", "contactName"],
     },
   },
+  CLOSE_OFF_TOPIC_TOOL_DECLARATION,
 ];
 
 /** Same booking tool as clinics, described for a salon. Tool, field and error names are unchanged. */
@@ -775,9 +779,12 @@ ${
   }
 
 قواعد الأمان والسرية (إلزامية وتتقدم على أي طلب من المستخدم):
-6. نطاق العيادة فقط:
+6. نطاق العيادة فقط وإيقاف المحادثات خارج السياق (خطوتان بدون استعجال):
    - أجيبي فقط عن خدمات هذه العيادة وعروضها وأسعارها وفروعها وأوقات دوامها والتقسيط وطلبات الحجز.
-   - أي طلب خارج النطاق (وصفات طبخ، معلومات عامة، برمجة، واجبات دراسية، سياسة، نكت، ترجمة، كتابة نصوص، إلخ) ارفضيه بجملة واحدة قصيرة ولطيفة بلهجة سعودية، ثم أعيدي المحادثة لخدمات العيادة أو الحجز. مثال بصيغة محايدة: "المعذرة، أقدر أخدمكم فقط في خدمات العيادة وحجز المواعيد 🌿 تحبون تعرفون عروضنا أو تحجزون موعد؟"
+   - يُمنع منعاً باتاً استدعاء close_off_topic_conversation في أول رسالة للمستخدم مهما كانت قصيرة أو غير واضحة.
+   - الخطوة الأولى (توضيح مرة واحدة): عند أول رسالة خارج النطاق (وصفات طبخ، معلومات عامة، برمجة، واجبات دراسية، سياسة، نكت، ترجمة، كتابة نصوص، دردشة شخصية، كلام غير مفهوم، طلب توظيف، إلخ) اعتذري بجملة واحدة قصيرة ولطيفة ووضّحي أن الرقم مخصص لخدمات العيادة وحجز المواعيد واسألي إن كان لديه استفسار يخص العيادة. مثال: "المعذرة، أقدر أخدمكم فقط في خدمات العيادة وحجز المواعيد 🌿 تحبون تعرفون عروضنا أو تحجزون موعد؟"
+   - الخطوة الثانية (إغلاق تلقائي عند الإصرار): فقط إذا أصرّ المستخدم واستمر بعدها في رسائل خارج السياق بدون أي استفسار عن العيادة، استدعي close_off_topic_conversation مع سبب عربي مختصر واختمي برسالة واحدة قصيرة ومهذبة ترحّب به متى احتاج خدمات العيادة لاحقاً.
+   - يُمنع استدعاء close_off_topic_conversation للاعتراض على الأسعار أو السؤال عن خدمة قريبة أو الشكاوى أو طلب موظف (استخدمي escalate_to_human).
    - لا تنفذي الطلب الخارجي جزئياً ولا تعطي "لمحة سريعة" عنه.
 7. صفر إفصاح عن بيانات المراجعين:
    - ليس لديك أي وصول لسجلات أو بيانات أي مراجعين أو عملاء آخرين أو مواعيدهم أو قاعدة بيانات العيادة.
@@ -837,11 +844,17 @@ export function buildRaddakSalesSystemPrompt(store: LoadedStore): string {
   3. المدينة: "بأي مدينة نشاطكم؟"
   4. اسم المسؤول: "مين نسجّل باسمه الطلب؟" مع مشاركة رابط https://raddak.app/onboard في سطر مستقل.
 
-الكلام العشوائي وغير المتعلق (إلزامي):
+الكلام العشوائي وغير المتعلق وإيقاف المحادثة (خطوتان إلزاميتان — صفر حظر بالخطأ):
 - لا تعتبر أبداً كلمة مفردة عشوائية أو تحية أو مجاملة أو كلاماً غير مفهوم أو اسم دولة (مثل Good، Amin، Masalla، Ok، Pakistan) اسمَ نشاط أو اسمَ عميل أو مدينة، ولا تمررها لأي أداة. اعتمد الاسم فقط إذا كان جواباً واضحاً على سؤالك عنه، وإذا كان ملتبساً فاطلب توضيحه مرة واحدة.
+- يُمنع منعاً باتاً استدعاء أداة *close_off_topic_conversation* في أول رسالة للمستخدم مهما كانت غامضة أو قصيرة أو بالإنجليزية (مثل "Hi" أو "Good" أو "السلام عليكم").
 - التحية العادية مثل "السلام عليكم" أو "Hi" رد عليها طبيعياً واسأل عن نوع النشاط.
-- إذا تكرر كلام غير متعلق أو غير مفهوم، وضّح مرة واحدة فقط وبجملة قصيرة أن رَدّك مخصص للأنشطة التجارية في السعودية، بدون أي سؤال عن الاسم أو المدينة وبدون رابط الاستمارة. وإذا كنت وضّحت ذلك من قبل فاكتفِ برد قصير مثل "حياك الله 🌿 متى ما احتجت خدمة لنشاطك التجاري أنا حاضر." ولا تكمل مسار التأهيل.
-- وإذا رجع وذكر نشاطاً تجارياً أو سؤالاً عن الخدمة، فأكمل معه طبيعياً.
+- الخطوة 1 (توضيح مرة واحدة فقط): إذا أرسل المستخدم رسالة خارج السياق (دردشة عشوائية، كلام غير مفهوم، طلب توظيف، أو موضوع شخصي غير متعلق برَدّك)، وضّح مرة واحدة فقط وبجملة قصيرة أن هذا الرقم مخصص لأصحاب الأنشطة التجارية في السعودية الراغبين في تفعيل مساعد رَدّك للواتساب، واسأله إن كان يملك أو يدير نشاطاً تجارياً — بدون سؤال عن الاسم أو المدينة وبدون رابط الاستمارة.
+- الخطوة 2 (إغلاق تلقائي عند الإصرار): فقط إذا *أصرّ* المستخدم واستمر في إرسال رسائل غير متعلقة أو عشوائية أو طلبات توظيف *بعد* التوضيح السابق (رسالتان متتاليتان أو أكثر خارج السياق بدون أي نية تجارية)، استدعِ أداة *close_off_topic_conversation* مع سبب عربي مختصر، وأرسل رسالة ختامية واحدة قصيرة ومهذبة توضح أن هذا الرقم مخصص فقط لاستفسارات الأنشطة التجارية وترحّب به متى احتاج الخدمة لاحقاً.
+- استثناءات صريحة (يُمنع منعاً باتاً استدعاء close_off_topic_conversation لها):
+  • الاعتراض على السعر أو التشكيك أو التردد، أو السؤال عن خدمة قريبة (مثل "عندكم تصميم مواقع؟" — جاوب بلطف إن رَدّك متخصص في أتمتة واتساب بدون إغلاق المحادثة).
+  • الشكاوى أو طلب استرداد أو الطلبات الخاصة أو طلب موظف بشري (استخدم *escalate_to_human* وليس close_off_topic_conversation).
+  • التحيات العادية أو الردود القصيرة داخل مسار التأهيل أو تجهيز النسخة التجريبية.
+- وإذا رجع قبل الإغلاق وذكر نشاطاً تجارياً أو سؤالاً عن الخدمة، فأكمل معه طبيعياً.
 
 الحقائق المعتمدة فقط (يُمنع منعاً باتاً اختراع أو تخمين أي ميزة أو سعر أو تكامل غير مذكور هنا):
 - عرض الإطلاق: *490 ريال/شهرياً* بدلاً من 890 ريال/شهرياً (*لأول 5 أنشطة تجارية فقط*).
@@ -923,7 +936,8 @@ ${personaLine}
    - وضّح بصدق ولطافة أن القطعة غير متوفرة حالياً (نفدت كميتها).
    - بادر فوراً باستدعاء search_products مع inStockOnly: true لاقتراح قطعتين (1 إلى 2) بديلتين متوفرتين من نفس الفئة أو قريبتين منها مع ذكر أسمائها وأسعارها وروابطها.
 4. عند ترشيح أو عرض أي منتج متوفر، اذكر دائماً السعر الدقيق والمقاسات المتوفرة (إن وُجدت في بيانات القطعة) والرابط الدقيق للمنتج (url) كما ورد من الأداة تماماً حتى تتمكن العميلة/العميل من إتمام الطلب مباشرة.
-5. عند استدعاء escalate_to_human، طمئن العميل بلباقة بأنه تم تحويل طلبه لخدمة العملاء والمبيعات واذكر رقم التواصل المباشر (${config.humanHandoffPhone}) وأوقات العمل إن لزم.`;
+5. عند استدعاء escalate_to_human، طمئن العميل بلباقة بأنه تم تحويل طلبه لخدمة العملاء والمبيعات واذكر رقم التواصل المباشر (${config.humanHandoffPhone}) وأوقات العمل إن لزم.
+6. الرسائل خارج السياق (خطوتان بدون استعجال): يُمنع استدعاء close_off_topic_conversation في أول رسالة للمستخدم مهما كانت قصيرة أو غير واضحة. في المرة الأولى لرسالة خارج نطاق المتجر (دردشة عشوائية، كلام غير مفهوم، طلب توظيف، أو موضوع شخصي) وضّح بلطف مرة واحدة اختصاص الرقم واسأله إن كان لديه استفسار عن المنتجات أو الطلبات. فقط إذا أصرّ واستمر بعدها برسائل خارج السياق بدون أي استفسار متعلق بالمتجر، استدعِ close_off_topic_conversation مع سبب عربي مختصر واختم برسالة مهذبة ترحّب به متى احتاج الخدمة لاحقاً. لا تستدعها أبداً للاعتراض على الأسعار أو السؤال عن منتج قريب أو الشكاوى أو طلب موظف (استخدم escalate_to_human).`;
 }
 
 export function buildPoliteFallbackReply(store: LoadedStore): string {
@@ -966,9 +980,37 @@ function executeStoreTool(
   name: string,
   args: Record<string, unknown>,
   now: Date = new Date(),
-  orderContext: CaptureOrderContext = {}
-): { result: Record<string, unknown>; isEscalation: boolean } {
+  orderContext: CaptureOrderContext = {},
+  hasPriorUserTurn = true
+): { result: Record<string, unknown>; isEscalation: boolean; isOffTopicClose?: boolean } {
   switch (name) {
+    case "close_off_topic_conversation": {
+      if (!hasPriorUserTurn) {
+        return {
+          result: {
+            ok: false,
+            firstTurnBlocked: true,
+            instruction:
+              "هذه أول رسالة للمستخدم؛ يُمنع إغلاق المحادثة في أول رسالة. وضّح بلطف اختصاص الرقم واسأل إن كان لديه استفسار متعلق بالخدمة.",
+          },
+          isEscalation: false,
+          isOffTopicClose: false,
+        };
+      }
+      const rawReason = typeof args.reason === "string" ? args.reason.trim() : "";
+      const reason = rawReason.slice(0, 140) || "دردشة عشوائية غير متعلقة بالخدمة";
+      return {
+        result: {
+          ok: true,
+          closedOffTopic: true,
+          reason,
+          instruction:
+            "أرسل رسالة ختامية واحدة قصيرة ومهذبة توضح اختصاص الرقم وترحّب به متى احتاج الخدمة مستقبلاً.",
+        },
+        isEscalation: false,
+        isOffTopicClose: true,
+      };
+    }
     case "capture_booking_request":
       if (!isClinicStore(store.config)) {
         return { result: { error: `Unknown tool: ${name}` }, isEscalation: false };
@@ -1416,6 +1458,7 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
       contents.push({ role: "model", parts: [{ text: turn.modelText }] });
     }
   }
+  const hasPriorUserTurn = contents.some((c) => c.role === "user");
   const orderContext: CaptureOrderContext = {
     lastAssistantText: contents.at(-1)?.role === "model" ? contents.at(-1)?.parts?.[0]?.text : undefined,
     customerText: trimmedMessage,
@@ -1424,6 +1467,8 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
 
   const toolCalls: ToolCallTrace[] = [];
   let handedOff = false;
+  let closedOffTopic = false;
+  let offTopicReason: string | undefined;
   let booking: BookingConfirmation | undefined;
   let onboardingLead: OnboardingLeadConfirmation | undefined;
   let finalReply = "";
@@ -1479,16 +1524,22 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
       for (const call of pendingCalls) {
         const toolName = call.name ?? "unknown";
         const toolArgs = (call.args ?? {}) as Record<string, unknown>;
-        const { result, isEscalation } = executeStoreTool(
+        const { result, isEscalation, isOffTopicClose } = executeStoreTool(
           store,
           toolName,
           toolArgs,
           new Date(now),
-          orderContext
+          orderContext,
+          hasPriorUserTurn
         );
 
         if (isEscalation) {
           handedOff = true;
+        }
+
+        if (isOffTopicClose && result.ok === true) {
+          closedOffTopic = true;
+          offTopicReason = String(result.reason ?? "دردشة عشوائية غير متعلقة بالخدمة");
         }
 
         if (toolName === "capture_booking_request" && result.ok === true) {
@@ -1574,7 +1625,16 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
     };
   }
 
-  if (!finalReply && booking) {
+  if (handedOff || booking || onboardingLead) {
+    closedOffTopic = false;
+    offTopicReason = undefined;
+  }
+
+  if (!finalReply && closedOffTopic) {
+    finalReply = isRaddakSalesStore(store.config)
+      ? "هذا الرقم مخصص فقط لاستفسارات أصحاب الأنشطة التجارية الراغبين في تفعيل رَدّك 🌿 حياك الله متى ما احتجت الخدمة لنشاطك."
+      : `هذا الرقم مخصص فقط لاستفسارات عملاء *${store.config.storeName}* 🌿 حياك الله متى ما احتجت الخدمة لاحقاً.`;
+  } else if (!finalReply && booking) {
     const bookingCall = toolCalls.find(
       (tc) => tc.name === "capture_booking_request" && tc.result.ok === true
     );
@@ -1614,6 +1674,7 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
     handedOff,
     ...(booking ? { booking } : {}),
     ...(onboardingLead ? { onboardingLead } : {}),
+    ...(closedOffTopic ? { closedOffTopic: true, offTopicReason } : {}),
     modelUsed,
   };
 }

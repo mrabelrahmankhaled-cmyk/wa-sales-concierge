@@ -12,6 +12,7 @@ import {
 import { scheduleBackgroundTask } from "@/lib/backgroundTasks";
 import { notifyBookingFromAgentResult } from "@/lib/bookingNotifier";
 import type { ClinicOnboardingSubmission } from "@/lib/clinicOnboarding";
+import { checkDemoRateLimit, DEMO_RATE_LIMITED_MESSAGE } from "@/lib/demo-rate-limit";
 import { processClinicOnboardingIntake } from "@/lib/onboarding-pipeline";
 import { logSafe, safeErrorCode } from "@/lib/safeLog";
 import { loadStore, StoreNotFoundError } from "@/lib/store";
@@ -43,7 +44,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ ok: true });
   }
 
-  // Reject oversized messages before touching the store or the model (anti-jailbreak / token burn).
+  // Reject empty or oversized messages before consuming IP rate-limit quota or touching the model.
+  if (!message.trim()) {
+    return NextResponse.json({ error: "يرجى كتابة رسالة" }, { status: 400 });
+  }
+
   if (exceedsMessageLimit(message)) {
     return NextResponse.json(
       {
@@ -56,6 +61,31 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   try {
+    // Validate store exists before charging the caller's rate-limit bucket.
+    const store = loadStore(storeSlug);
+
+    const rateLimit = await checkDemoRateLimit(request.headers);
+    if (!rateLimit.allowed) {
+      logSafe("warn", "demo_rate_limit", {
+        slug: storeSlug,
+        reason: rateLimit.reason ?? "limit",
+        retryAfterSeconds: rateLimit.retryAfterSeconds,
+      });
+      return NextResponse.json(
+        {
+          error: "rate_limited",
+          message: DEMO_RATE_LIMITED_MESSAGE,
+        },
+        {
+          status: 429,
+          headers: {
+            "Retry-After": String(rateLimit.retryAfterSeconds),
+            "Cache-Control": "no-store",
+          },
+        }
+      );
+    }
+
     const result = await runSalesAgent({
       storeSlug,
       sessionId,
@@ -65,7 +95,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     if (result.booking) {
       // Gated inside the notifier: live (non-demo) clinics only, and web turns only when
       // ALLOW_WEB_BOOKING_NOTIFY=true. Runs after the response is sent.
-      const store = loadStore(storeSlug);
       scheduleBackgroundTask(
         () =>
           notifyBookingFromAgentResult({

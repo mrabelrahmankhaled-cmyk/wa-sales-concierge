@@ -7,11 +7,18 @@ import { normalizeSearchText } from "./store";
 
 export const GUARD_TTL_SECONDS = 86_400;
 export const DEFAULT_MAX_AI_REPLIES_PER_DAY = 20;
+export const DEFAULT_MAX_AI_REPLIES_RADDAK_SALES_PER_DAY = 10;
 
 export const SPAM_FIRST_REPLY =
   "حياك الله 🌿 هذا الرقم مخصص لأصحاب الأنشطة التجارية في السعودية الراغبين في تفعيل مساعد رَدّك للواتساب. إذا عندك نشاط تجاري اكتب لنا نوع نشاطك وسنخدمك فوراً.";
 export const SPAM_PAUSED_NOTE = "🛑 تم إيقاف الرد الذكي تلقائياً بسبب رسائل غير متعلقة / روابط عشوائية";
 export const DAILY_CAP_NOTE = "🛑 تم إيقاف الرد الذكي تلقائياً بعد تجاوز الحد اليومي للردود على هذا الرقم";
+
+/** Inbox system note recorded when `close_off_topic_conversation` auto-pauses a thread. */
+export function buildOffTopicPausedNote(reason?: string): string {
+  const clean = (reason ?? "").trim() || "دردشة عشوائية غير متعلقة بالخدمة";
+  return `🚫 خارج السياق — تم إيقاف الرد الذكي تلقائياً (${clean})`;
+}
 
 /** Handoff text at the daily cap. Customers of client tenants are not business owners. */
 export function buildDailyCapReply(isRaddakSales: boolean): string {
@@ -38,7 +45,14 @@ export function isSocialLinkSpam(text: string): boolean {
   return SOCIAL_SHARE_LINK.test(text) && !hasBusinessIntent(text);
 }
 
-export function getMaxAiRepliesPerDay(): number {
+export function getMaxAiRepliesPerDay(storeSlug?: string): number {
+  const isRaddakSales = storeSlug?.trim().toLowerCase() === "raddak-sales";
+  if (isRaddakSales) {
+    const rawSales = process.env.MAX_AI_REPLIES_RADDAK_SALES_PER_DAY?.trim() ?? "";
+    return /^[1-9]\d{0,5}$/.test(rawSales)
+      ? Number(rawSales)
+      : DEFAULT_MAX_AI_REPLIES_RADDAK_SALES_PER_DAY;
+  }
   const raw = process.env.MAX_AI_REPLIES_PER_NUMBER_PER_DAY?.trim() ?? "";
   return /^[1-9]\d{0,5}$/.test(raw) ? Number(raw) : DEFAULT_MAX_AI_REPLIES_PER_DAY;
 }
@@ -50,7 +64,10 @@ export function addSpamStrike(phone: string, options?: InboxStoreOptions): Promi
 
 /** Counts one AI reply. False once the number is past its daily allowance. */
 export async function takeDailyAiReply(phone: string, options?: InboxStoreOptions): Promise<boolean> {
-  return (await incrementInboxCounter("ai-replies", phone, GUARD_TTL_SECONDS, options)) <= getMaxAiRepliesPerDay();
+  return (
+    (await incrementInboxCounter("ai-replies", phone, GUARD_TTL_SECONDS, options)) <=
+    getMaxAiRepliesPerDay(options?.storeSlug)
+  );
 }
 
 /** After a registered order / booking / onboarding request, or an automatic pause: start a fresh allowance. */

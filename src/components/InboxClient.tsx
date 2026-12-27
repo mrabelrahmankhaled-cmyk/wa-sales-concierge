@@ -160,6 +160,8 @@ function describePausedReason(reason: PausedReason): string {
       return "متوقف تلقائياً (روابط عشوائية)";
     case "daily_cap":
       return "متوقف تلقائياً (تجاوز الحد اليومي)";
+    case "off_topic":
+      return "متوقف تلقائياً (خارج السياق)";
     default:
       return "متوقف";
   }
