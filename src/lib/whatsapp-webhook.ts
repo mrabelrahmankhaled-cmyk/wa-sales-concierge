@@ -5,7 +5,9 @@ import {
   buildOffTopicPausedNote,
   DAILY_CAP_NOTE,
   hasBusinessIntent,
+  isRepeatedShortFillerAbuse,
   isSocialLinkSpam,
+  REPEATED_FILLER_REASON,
   resetDailyAiReplies,
   SPAM_FIRST_REPLY,
   SPAM_PAUSED_NOTE,
@@ -899,6 +901,21 @@ export async function handleWhatsAppWebhookPost(
       isSocialLinkSpam(inboundText) &&
       !priorInboxMsgs.some((m) => m.sender === "customer" && hasBusinessIntent(m.text));
     const strikes = isLinkSpam ? await addSpamStrike(msg.from, scopedOpts) : 0;
+
+    // Zero-token safety net: on unqualified raddak-sales threads, repeating the exact same short
+    // non-business filler ("Good", "ok") 3 times pauses silently without another Gemini call.
+    const isRepeatedFiller =
+      isRaddakSales &&
+      !isLinkSpam &&
+      isRepeatedShortFillerAbuse(inboundText, priorInboxMsgs);
+
+    if (isRepeatedFiller) {
+      await updateInboxConversationState(msg.from, { aiPaused: true, pausedReason: "off_topic" }, scopedOpts);
+      await recordSystemNote(msg.from, buildOffTopicPausedNote(REPEATED_FILLER_REASON), scopedOpts);
+      logSafe("info", "whatsapp_turn", { slug: tenant.slug, status: "off_topic_repeated_paused" });
+      continue;
+    }
+
     const withinDailyCap = isLinkSpam || (await takeDailyAiReply(msg.from, scopedOpts));
 
     if (strikes >= 2) {

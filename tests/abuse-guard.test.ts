@@ -12,7 +12,9 @@ import {
   DEFAULT_MAX_AI_REPLIES_RADDAK_SALES_PER_DAY,
   getMaxAiRepliesPerDay,
   GUARD_TTL_SECONDS,
+  isRepeatedShortFillerAbuse,
   isSocialLinkSpam,
+  REPEATED_FILLER_REASON,
   SPAM_FIRST_REPLY,
   SPAM_PAUSED_NOTE,
 } from "../src/lib/abuseGuard";
@@ -389,6 +391,70 @@ describe("AI off-topic auto-pause tool (close_off_topic_conversation)", () => {
     await updateInboxConversationState(PHONE, { aiPaused: false });
     await say("عندي متجر عطور وأبغى الاشتراك");
     assert.equal(geminiCalls, 4);
+  });
+
+  it("zero-token safety net auto-pauses on 3rd identical short non-business filler without calling Gemini", async () => {
+    await say("Good");
+    assert.equal(geminiCalls, 1);
+    await say("good");
+    assert.equal(geminiCalls, 2);
+
+    whatsappSent = [];
+    telegramSent = [];
+    const pausedRes = await say("  GOOD ");
+    assert.equal(geminiCalls, 2, "3rd identical filler must NOT call Gemini");
+    assert.equal(pausedRes.replies.length, 0);
+    assert.equal(whatsappSent.length, 0);
+    assert.equal(telegramSent.length, 0);
+
+    const conv = await getInboxConversation(PHONE);
+    assert.equal(conv?.aiPaused, true);
+    assert.equal(conv?.pausedReason, "off_topic");
+    const msgs = await getInboxMessages(PHONE);
+    assert.ok(
+      msgs.some((m) => m.sender === "system" && m.text === buildOffTopicPausedNote(REPEATED_FILLER_REASON))
+    );
+
+    // Qualified business threads and client stores are 100% unaffected
+    const qualifiedPhone = "966559998888";
+    await say("عندي متجر عطور", SALES, qualifiedPhone);
+    await say("تمام", SALES, qualifiedPhone);
+    await say("تمام", SALES, qualifiedPhone);
+    await say("تمام", SALES, qualifiedPhone);
+    assert.equal((await getInboxConversation(qualifiedPhone))?.aiPaused, false);
+
+    const clinicPhone = "966557776666";
+    await say("ok", CLINIC, clinicPhone);
+    await say("ok", CLINIC, clinicPhone);
+    await say("ok", CLINIC, clinicPhone);
+    assert.equal((await getInboxConversation(clinicPhone, { storeSlug: "demo-clinic" }))?.aiPaused, false);
+
+    // Pure helper ignores phone numbers and long messages, and resets after a system/human boundary
+    assert.equal(
+      isRepeatedShortFillerAbuse("0551234567", [
+        { sender: "customer", text: "0551234567" },
+        { sender: "customer", text: "0551234567" },
+      ]),
+      false
+    );
+    assert.equal(
+      isRepeatedShortFillerAbuse("good", [
+        { sender: "customer", text: "good" },
+        { sender: "customer", text: "good" },
+        { sender: "system", text: "resumed" },
+        { sender: "customer", text: "good" },
+      ]),
+      false
+    );
+  });
+
+  it("enforces masculine self-reference and farewell-requires-tool rule in raddak-sales prompt", () => {
+    const prompt = buildSystemPrompt(loadStore("raddak-sales", { bypassCache: true }));
+    for (const expected of ["حاب أساعدك", "حابة", "المذكر", "نهارك سعيد", "قبل استدعاء أداة"]) {
+      assert.ok(prompt.includes(expected), `raddak-sales prompt missing: ${expected}`);
+    }
+    const cfg = loadStore("raddak-sales", { bypassCache: true }).config;
+    assert.ok(cfg.personaInstructions?.includes("المذكر"));
   });
 });
 

@@ -13,6 +13,7 @@ export const SPAM_FIRST_REPLY =
   "حياك الله 🌿 هذا الرقم مخصص لأصحاب الأنشطة التجارية في السعودية الراغبين في تفعيل مساعد رَدّك للواتساب. إذا عندك نشاط تجاري اكتب لنا نوع نشاطك وسنخدمك فوراً.";
 export const SPAM_PAUSED_NOTE = "🛑 تم إيقاف الرد الذكي تلقائياً بسبب رسائل غير متعلقة / روابط عشوائية";
 export const DAILY_CAP_NOTE = "🛑 تم إيقاف الرد الذكي تلقائياً بعد تجاوز الحد اليومي للردود على هذا الرقم";
+export const REPEATED_FILLER_REASON = "تكرار رسائل قصيرة غير متعلقة";
 
 /** Inbox system note recorded when `close_off_topic_conversation` auto-pauses a thread. */
 export function buildOffTopicPausedNote(reason?: string): string {
@@ -31,7 +32,7 @@ const ANY_LINK = /https?:\/\/\S+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?/gi;
 
 /** Matched after normalizeSearchText (no tashkeel, ة→ه, أ→ا) and only outside links. */
 const BUSINESS_INTENT_AR =
-  /سعر|اسعار|بكم|تكلف|اشتراك|اشترك|متجر|متاجر|محل|عياد|مطعم|مطاعم|كافيه|كوفي|مقهي|صالون|مشغل|حجز|موعد|طلب|تجرب|ردك|نشاط|شركه|مشروع|خدمه|خدمات|منتج|باقه|باقات|حسابنا|صفحتنا|مساعد|(?:^| )كم(?: |$)/;
+  /سعر|اسعار|بكم|تكلف|اشتراك|اشترك|متجر|متاجر|محل|عياد|مطعم|مطاعم|كافيه|كوفي|مقهي|صالون|مشغل|حجز|موعد|طلب|تجرب|ردك|نشاط|شركه|مشروع|خدمه|خدمات|منتج|باقه|باقات|حسابنا|صفحتنا|مساعد|مجمع|مركز|مكتب|عقار|صيدلي|عطور|ملابس|عباي|ذهب|ورد|مخبز|حلوي|حلاق|تجميل|اسنان|ورشه|مغسل|نادي|(?:^| )كم(?: |$)/;
 const BUSINESS_INTENT_EN =
   /\b(?:price|pricing|cost|how much|demo|trial|store|shop|restaurant|cafe|salon|clinic|business|company|subscri\w*|book(?:ing)?|order|service|raddak)/i;
 
@@ -43,6 +44,44 @@ export function hasBusinessIntent(text: string): boolean {
 /** A forwarded social clip with no sign of business interest in the message. */
 export function isSocialLinkSpam(text: string): boolean {
   return SOCIAL_SHARE_LINK.test(text) && !hasBusinessIntent(text);
+}
+
+function normalizeShortFiller(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/**
+ * Zero-token safety net for unqualified `raddak-sales` threads:
+ * Returns true on the 3rd identical short non-business message (<= 15 chars, e.g. "Good", "ok")
+ * within the current active window (after the last human/system message), provided NO message
+ * in that window shows business intent.
+ */
+export function isRepeatedShortFillerAbuse(
+  inboundText: string,
+  priorMessages: ReadonlyArray<{ sender: string; text: string }>
+): boolean {
+  const target = normalizeShortFiller(inboundText);
+  if (!target || [...target].length > 15 || /\d{7,}/.test(target)) return false;
+  if (hasBusinessIntent(inboundText)) return false;
+
+  let startIdx = 0;
+  for (let i = priorMessages.length - 1; i >= 0; i -= 1) {
+    if (priorMessages[i].sender === "system" || priorMessages[i].sender === "human") {
+      startIdx = i + 1;
+      break;
+    }
+  }
+
+  const windowCustomerMsgs = priorMessages
+    .slice(startIdx)
+    .filter((m) => m.sender === "customer");
+
+  if (windowCustomerMsgs.some((m) => hasBusinessIntent(m.text))) return false;
+
+  const priorMatches = windowCustomerMsgs.filter(
+    (m) => normalizeShortFiller(m.text) === target
+  ).length;
+  return priorMatches + 1 >= 3;
 }
 
 export function getMaxAiRepliesPerDay(storeSlug?: string): number {
