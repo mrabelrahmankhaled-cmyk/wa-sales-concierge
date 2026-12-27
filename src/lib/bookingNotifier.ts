@@ -7,6 +7,7 @@
  */
 import { createHash } from "node:crypto";
 import { claimUniqueKey, releaseUniqueKey } from "./dedup";
+import { notifyOrderFromAgentResult } from "./orderNotifier";
 import { logSafe, safeErrorCode } from "./safeLog";
 import { isClinicStore, isDemoStore, normalizeSearchText } from "./store";
 import type { LoadedStore, SalesAgentResult } from "./types";
@@ -254,7 +255,7 @@ export async function notifyClinicBooking(input: NotifyBookingInput): Promise<Bo
   return { notified: true, channels };
 }
 
-/** Convenience: notify from a full agent result (no-op when no booking was captured). Never throws. */
+/** Notify from a full agent result: bookings go to reception, orders and leads to the team. Never throws. */
 export async function notifyBookingFromAgentResult(params: {
   store: LoadedStore;
   result: SalesAgentResult;
@@ -262,6 +263,7 @@ export async function notifyBookingFromAgentResult(params: {
   conversationId: string;
   fetchImpl?: typeof fetch;
 }): Promise<BookingNotifyResult | null> {
+  if (params.result.booking?.kind) return notifyOrderFromAgentResult(params);
   const details = bookingDetailsFromAgentResult(params.result);
   if (!details) return null;
   try {

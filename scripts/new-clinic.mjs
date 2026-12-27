@@ -119,18 +119,23 @@ async function main() {
   printGoLive(args.slug);
 }
 
-function printGoLive(slug) {
+function printGoLive(slug, businessType) {
+  const takesBookings = !businessType || businessType === "salon";
   const envSlug = normalizeEnvSlug(slug);
   console.log("🚀 Go-live: add these Vercel environment variables (secrets stay OUT of config.json):");
-  for (const line of goLiveEnvVarNames(slug)) {
+  for (const line of goLiveEnvVarNames(slug, businessType)) {
     console.log(`   ${line}`);
   }
   console.log(
     `   Route the number: set "whatsappPhoneNumberId" in src/stores/${slug}/config.json` +
-      ` or add it to WA_TENANTS_JSON. (<SLUG> for this clinic = ${envSlug})`
+      ` or add it to WA_TENANTS_JSON. (<SLUG> for this tenant = ${envSlug})`
   );
   console.log(`   Preview URL: /demo/${slug}`);
-  console.log("   Booking sheet setup: scripts/google-sheet-booking-webhook.gs (setup steps at the top).\n");
+  console.log(
+    takesBookings
+      ? "   Booking sheet setup: scripts/google-sheet-booking-webhook.gs (setup steps at the top).\n"
+      : "   Orders and leads arrive on Telegram and in /inbox.\n"
+  );
 }
 
 /**
@@ -176,19 +181,19 @@ async function mainFromIntake(args) {
     force: args.force,
   });
   const bar = "!".repeat(78);
-  console.log(`✅ Scaffolded clinic "${config.storeName}" from ${args.from}`);
+  console.log(`✅ Scaffolded ${config.businessType ?? "clinic"} "${config.storeName}" from ${args.from}`);
   console.log(`   📁 Config:  src/stores/${slug}/config.json`);
-  console.log(`   📦 Catalog: src/stores/${slug}/catalog.json (${catalog.length} services)`);
-  console.log(`   🌐 Preview: http://localhost:3000/demo/${slug}  (clinic must review & approve here before go-live)`);
+  console.log(`   📦 Catalog: src/stores/${slug}/catalog.json (${catalog.length} ${config.businessType ? "items" : "services"})`);
+  console.log(`   🌐 Preview: http://localhost:3000/demo/${slug}  (the owner must review & approve here before go-live)`);
 
   console.warn(`\n${bar}`);
   if (catalog.length === 0) {
     console.warn(
-      `WARNING: Fill src/stores/${slug}/catalog.json with this clinic's real services before sharing the link.`
+      `WARNING: Fill src/stores/${slug}/catalog.json with this ${config.businessType ? "business's real items" : "clinic's real services"} before sharing the link.`
     );
   }
   console.warn(
-    `WARNING: humanHandoffPhone is a placeholder (+966500000000). Set the clinic's PUBLIC patient-facing number in src/stores/${slug}/config.json.`
+    `WARNING: humanHandoffPhone is a placeholder (+966500000000). Set the PUBLIC customer-facing number in src/stores/${slug}/config.json.`
   );
   for (const w of warnings) {
     if (!w.startsWith("humanHandoffPhone") && !w.startsWith("catalog_empty")) console.warn(`WARNING: ${w}`);
@@ -196,18 +201,18 @@ async function mainFromIntake(args) {
   console.warn(`${bar}\n`);
 
   console.log("🔐 Setup reminders — do NOT commit these to GitHub (keep the intake JSON out of the repo):");
-  console.log(
+  if (!config.businessType || config.businessType === "salon") console.log(
     `   RECEPTION_EMAIL (Apps Script → Project Settings → Script Properties): ${setupReminders.receptionEmail || "(not provided)"}`
   );
   console.log(`   receptionPhone (ops reference only): ${setupReminders.receptionPhone || "(not provided)"}`);
   console.log(
     `   WhatsApp mode: ${
       setupReminders.whatsappMode === "coexistence"
-        ? "Coexistence (existing clinic number — app must be opened at least every 13 days)"
+        ? "Coexistence (existing business number — app must be opened at least every 13 days)"
         : "New SIM"
     }\n`
   );
-  printGoLive(slug);
+  printGoLive(slug, config.businessType);
 }
 
 /** `raddak-riyadh` -> `RADDAK_RIYADH` (must match src/lib/whatsappTenants.ts#normalizeEnvSlug). */
@@ -216,13 +221,17 @@ export function normalizeEnvSlug(slug) {
 }
 
 /** Exact per-tenant env var names needed for go-live. */
-export function goLiveEnvVarNames(slug) {
+export function goLiveEnvVarNames(slug, businessType) {
   const s = normalizeEnvSlug(slug);
   return [
-    `WA_TOKEN_${s}=            # Meta Graph API access token for this clinic's number`,
-    `WA_APP_SECRET_${s}=       # Only if the clinic uses its OWN Meta App (else WHATSAPP_APP_SECRET)`,
-    `BOOKING_WEBHOOK_URL_${s}= # Apps Script web app /exec URL`,
-    `BOOKING_WEBHOOK_SECRET_${s}= # Same value as the script's WEBHOOK_SECRET property`,
+    `WA_TOKEN_${s}=            # Meta Graph API access token for this business's number`,
+    `WA_APP_SECRET_${s}=       # Only if the business uses its OWN Meta App (else WHATSAPP_APP_SECRET)`,
+    ...(!businessType || businessType === "salon"
+      ? [
+          `BOOKING_WEBHOOK_URL_${s}= # Apps Script web app /exec URL`,
+          `BOOKING_WEBHOOK_SECRET_${s}= # Same value as the script's WEBHOOK_SECRET property`,
+        ]
+      : [`TELEGRAM_CHAT_ID_${s}=    # Optional: the business's own team chat for new orders/leads`]),
   ];
 }
 

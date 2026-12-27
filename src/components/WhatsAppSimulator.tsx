@@ -10,7 +10,7 @@ interface ChatMessage {
   timestamp: string;
   toolCalls?: ToolCallTrace[];
   handedOff?: boolean;
-  booking?: { referenceId: string; resolvedDate: string };
+  booking?: { referenceId: string; resolvedDate: string; kind?: string };
   modelUsed?: string;
   debugError?: string;
 }
@@ -26,6 +26,8 @@ interface WhatsAppSimulatorProps {
   showInspector?: boolean;
   initialApiKeyMissing: boolean;
   vertical?: "ecommerce" | "clinic";
+  /** Set for tenants generated for a store, restaurant, salon or other business. */
+  businessType?: string;
   /** Demo tenants hide the placeholder reception phone. */
   isDemo?: boolean;
   demoBadge?: string;
@@ -157,11 +159,17 @@ export default function WhatsAppSimulator({
   showInspector = false,
   initialApiKeyMissing,
   vertical = "ecommerce",
+  businessType,
   isDemo = false,
   demoBadge,
   brandFooter,
 }: WhatsAppSimulatorProps) {
   const isClinic = vertical === "clinic";
+  const handoffLabel = businessType
+    ? "تم تحويل المحادثة للفريق"
+    : isClinic
+      ? "تم تحويل المحادثة للاستقبال"
+      : "تم تحويل المحادثة لموظف المبيعات";
   const isRaddakSales = storeSlug === "raddak-sales";
   const [sessionId, setSessionId] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -345,6 +353,7 @@ export default function WhatsAppSimulator({
             ? {
                 referenceId: String(data.booking.referenceId),
                 resolvedDate: String(data.booking.resolvedDate ?? ""),
+                kind: typeof data.booking.kind === "string" ? data.booking.kind : undefined,
               }
             : undefined,
         modelUsed: typeof data.modelUsed === "string" ? data.modelUsed : undefined,
@@ -476,6 +485,8 @@ export default function WhatsAppSimulator({
                   <span>
                     {isRaddakSales
                       ? "متصل الآن • مساعد رَدّك الذكي للمبيعات (24/7)"
+                      : businessType
+                        ? `متصل الآن • المساعد الذكي (${catalogCount} ${businessType === "store" ? "منتج" : businessType === "restaurant" ? "صنف" : "خدمة"})`
                       : isClinic
                         ? `متصل الآن • موظفة الحجوزات الذكية (${catalogCount} خدمة)`
                         : `متصل الآن • مستشار المبيعات الذكي (${catalogCount} قطع)`}
@@ -515,7 +526,7 @@ export default function WhatsAppSimulator({
             <div className="bg-amber-100 border-b border-amber-300 px-3.5 py-2 flex items-center justify-between gap-2 text-xs text-amber-950 shrink-0">
               <div className="flex items-center gap-2 font-semibold">
                 <span>👤</span>
-                <span>{isClinic ? "تم تحويل المحادثة للاستقبال" : "تم تحويل المحادثة لموظف المبيعات"}</span>
+                <span>{handoffLabel}</span>
               </div>
               {isDemo ? (
                 <span className="text-[11px] text-amber-900">(نسخة تجريبية)</span>
@@ -561,16 +572,16 @@ export default function WhatsAppSimulator({
                     {msg.handedOff && (
                       <div className="mt-2.5 pt-2 border-t border-amber-200 flex items-center gap-1.5 text-xs font-semibold text-amber-800 bg-amber-50 px-2.5 py-1.5 rounded-lg">
                         <span>🙋‍♂️</span>
-                        <span>{isClinic ? "تم تحويل المحادثة للاستقبال" : "تم تحويل المحادثة لموظف المبيعات"}</span>
+                        <span>{handoffLabel}</span>
                       </div>
                     )}
 
                     {/* Booking captured badge (clinic vertical) */}
                     {msg.booking && (
                       <div className="mt-2.5 pt-2 border-t border-emerald-200 flex items-center gap-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-1.5 rounded-lg">
-                        <span>📅</span>
+                        <span>{msg.booking.kind ? "🛒" : "📅"}</span>
                         <span>
-                          تم تسجيل طلب الحجز وإرساله للاستقبال — رقم المرجع{" "}
+                          {msg.booking.kind ? "تم تسجيل الطلب" : "تم تسجيل طلب الحجز وإرساله للاستقبال"} — رقم المرجع{" "}
                           <span dir="ltr" className="font-mono">
                             {msg.booking.referenceId}
                           </span>
@@ -601,7 +612,7 @@ export default function WhatsAppSimulator({
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:300ms]" />
                   </span>
                   <span>
-                    {isRaddakSales
+                    {isRaddakSales || businessType
                       ? "جاري تحضير الرد..."
                       : isClinic
                         ? "جاري التحقق من خدمات العيادة والرد..."

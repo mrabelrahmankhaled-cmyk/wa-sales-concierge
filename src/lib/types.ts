@@ -20,6 +20,10 @@ export type InstallmentsConfig = z.infer<typeof InstallmentsSchema>;
 export const VerticalSchema = z.enum(["ecommerce", "clinic"]);
 export type Vertical = z.infer<typeof VerticalSchema>;
 
+/** Kind of business. Drives wording and the capture tool; absent on all tenants created before it existed. */
+export const BUSINESS_TYPES = ["store", "restaurant", "salon", "clinic", "other"] as const;
+export type BusinessType = (typeof BUSINESS_TYPES)[number];
+
 /**
  * Strict schema for `src/stores/<slug>/config.json`
  *
@@ -49,6 +53,11 @@ export const StoreConfigSchema = z
     // ---- Optional multi-vertical fields ----
     /** Business vertical. Omitted => "ecommerce". */
     vertical: VerticalSchema.optional(),
+    /**
+     * store / restaurant => order capture, salon => booking capture, other => lead capture.
+     * Omitted (or "clinic") => the tenant behaves exactly as its `vertical` always did.
+     */
+    businessType: z.enum(BUSINESS_TYPES).optional(),
     /** Demo tenant: shows disclaimers and guarantees zero persistence/logging of booking PII. */
     isDemo: z.boolean().optional(),
     /** Disclaimer pill rendered in the simulator header. */
@@ -75,7 +84,8 @@ export const StoreConfigSchema = z
       .optional(),
   })
   .superRefine((cfg, ctx) => {
-    if ((cfg.vertical ?? "ecommerce") === "ecommerce" && !cfg.shippingPolicy) {
+    // Service businesses ("other") have nothing to ship.
+    if ((cfg.vertical ?? "ecommerce") === "ecommerce" && cfg.businessType !== "other" && !cfg.shippingPolicy) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["shippingPolicy"],
@@ -171,8 +181,36 @@ export interface CaptureBookingRequestArgs {
 
 export interface BookingConfirmation {
   referenceId: string;
-  status: "pending_reception_confirmation";
-  resolvedDate: string;
+  status: "pending_reception_confirmation" | "pending_team_confirmation";
+  /** Appointment bookings only. */
+  resolvedDate?: string;
+  /** Set for orders and leads; absent for appointment bookings. */
+  kind?: OrderDetails["kind"];
+}
+
+export interface OrderLine {
+  code: string;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+  /** Catalog price is a starting price ("يبدأ من"). */
+  priceFrom?: boolean;
+  size?: string;
+  color?: string;
+  notes?: string;
+}
+
+/** A registered order (store / restaurant) or lead (other businesses). Never logged. */
+export interface OrderDetails {
+  kind: "order" | "lead";
+  customerName: string;
+  phone: string;
+  deliveryLocation: string;
+  items: OrderLine[];
+  total: number;
+  currency: string;
+  notes?: string;
 }
 
 export interface OnboardingLeadConfirmation {
@@ -191,7 +229,7 @@ export interface SalesAgentResult {
   reply: string;
   toolCalls: ToolCallTrace[];
   handedOff: boolean;
-  /** Present when `capture_booking_request` succeeded on this turn (clinic vertical). */
+  /** Present when a booking, an order or a lead was registered on this turn. */
   booking?: BookingConfirmation;
   /** Present when `capture_clinic_onboarding_lead` succeeded on this turn (`raddak-sales`). */
   onboardingLead?: OnboardingLeadConfirmation;

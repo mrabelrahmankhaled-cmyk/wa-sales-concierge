@@ -5,7 +5,6 @@ import {
   buildOnboardingSummaryText,
   businessTypeLabel,
   formatOnboardingAgentPrompt,
-  needsManualTenantSetup,
   type BusinessType,
   type ClinicOnboardingSubmission,
 } from "./clinicOnboarding";
@@ -169,10 +168,6 @@ function buildTelegramOnboardingCaption(record: StoredOnboardingRecord): string 
     `<b>أمر التجهيز الجاهز:</b>`,
     `<code>npm run new-clinic -- --from ${escapeTelegramHtml(record.slug)}-intake.json</code>`
   );
-
-  if (needsManualTenantSetup(record.businessType)) {
-    lines.push("⚠️ <i>ليست عيادة: عدّل نصوص الملفات المولّدة لتناسب النشاط قبل مشاركة التجربة.</i>");
-  }
 
   return lines.join("\n");
 }

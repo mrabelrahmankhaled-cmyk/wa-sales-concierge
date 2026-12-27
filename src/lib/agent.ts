@@ -5,6 +5,12 @@ import {
   type FunctionDeclaration,
   type Part,
 } from "@google/genai";
+import {
+  buildBusinessReply,
+  buildBusinessSystemPrompt,
+  LEAD_TOOL_DECLARATIONS,
+  ORDER_TOOL_DECLARATIONS,
+} from "./businessAgent";
 import { captureBookingRequest, describeRiyadhToday } from "./clinic";
 import {
   BUSINESS_TYPES,
@@ -12,15 +18,19 @@ import {
   buildClinicFilesFromOnboarding,
   ClinicOnboardingError,
   formatRiyadhTimestamp,
+  UNCONFIRMED_FIELD,
   type ClinicOnboardingSubmission,
 } from "./clinicOnboarding";
 import { generateOnboardingReferenceId } from "./onboarding-pipeline";
+import { captureCustomerLead, captureOrderRequest, type CaptureOrderContext } from "./orders";
 import { logSafe, safeErrorCode } from "./safeLog";
 import {
   escalateToHuman,
+  getGeneralBusinessType,
   getProductByCode,
   getStorePolicy,
   isClinicStore,
+  isOrderStore,
   loadStore,
   searchProducts,
 } from "./store";
@@ -105,6 +115,9 @@ export const WEBHOOK_AI_BUDGET_MS = 45_000;
 
 /** Polite fallback sent on WhatsApp when the AI pipeline times out or fails — the patient is never left in silence. */
 export function buildWhatsAppDelayFallbackReply(store: LoadedStore): string {
+  if (getGeneralBusinessType(store.config)) {
+    return "عذراً على التأخير، تم استلام رسالتك وسيتواصل معك فريقنا قريباً.";
+  }
   return isClinicStore(store.config)
     ? "عذراً على التأخير، تم استلام رسالتك وسيتواصل معك فريق الاستقبال قريباً."
     : "عذراً على التأخير، تم استلام رسالتك وسيتواصل معك فريق المبيعات قريباً.";
@@ -695,10 +708,21 @@ export const RADDAK_SALES_TOOL_DECLARATIONS: FunctionDeclaration[] = [
   },
 ];
 
+/** Same booking tool as clinics, described for a salon. Tool, field and error names are unchanged. */
+const SALON_TOOL_DECLARATIONS: FunctionDeclaration[] = JSON.parse(
+  JSON.stringify(CLINIC_TOOL_DECLARATIONS)
+    .replace(/\bclinic\b/gi, "salon")
+    .replace(/\bpatient\b/gi, "customer")
+    .replace(/العيادة/g, "المركز")
+);
+
 export function getToolDeclarationsForStore(store: LoadedStore): FunctionDeclaration[] {
   if (isRaddakSalesStore(store.config)) {
     return RADDAK_SALES_TOOL_DECLARATIONS;
   }
+  const businessType = getGeneralBusinessType(store.config);
+  if (businessType === "salon") return SALON_TOOL_DECLARATIONS;
+  if (businessType) return isOrderStore(store.config) ? ORDER_TOOL_DECLARATIONS : LEAD_TOOL_DECLARATIONS;
   return isClinicStore(store.config) ? CLINIC_TOOL_DECLARATIONS : SALES_TOOL_DECLARATIONS;
 }
 
@@ -862,6 +886,9 @@ export function buildSystemPrompt(store: LoadedStore, now: Date = new Date()): s
   if (isRaddakSalesStore(store.config)) {
     return buildRaddakSalesSystemPrompt(store);
   }
+  if (getGeneralBusinessType(store.config)) {
+    return buildBusinessSystemPrompt(store, now);
+  }
   if (isClinicStore(store.config)) {
     return buildClinicSystemPrompt(store, now);
   }
@@ -894,6 +921,7 @@ ${personaLine}
 }
 
 export function buildPoliteFallbackReply(store: LoadedStore): string {
+  if (getGeneralBusinessType(store.config)) return buildBusinessReply(store, "busy");
   if (isRaddakSalesStore(store.config)) {
     return `حياك الله في *رَدّك* 🌿\nنواجه حالياً ضغطاً مؤقتاً في المساعد الذكي، نعتذر منك 🙏\nياليت تعيد إرسال رسالتك بعد لحظات، أو تتواصل مباشرة مع فريق رَدّك على الرقم: ${store.config.humanHandoffPhone}`;
   }
@@ -931,7 +959,8 @@ function executeStoreTool(
   store: LoadedStore,
   name: string,
   args: Record<string, unknown>,
-  now: Date = new Date()
+  now: Date = new Date(),
+  orderContext: CaptureOrderContext = {}
 ): { result: Record<string, unknown>; isEscalation: boolean } {
   switch (name) {
     case "capture_booking_request":
@@ -953,6 +982,21 @@ function executeStoreTool(
           },
           now
         ),
+        isEscalation: false,
+      };
+    case "capture_order_request":
+      return {
+        result: isOrderStore(store.config)
+          ? captureOrderRequest(store, args, orderContext)
+          : { error: `Unknown tool: ${name}` },
+        isEscalation: false,
+      };
+    case "capture_customer_lead":
+      return {
+        result:
+          getGeneralBusinessType(store.config) === "other"
+            ? captureCustomerLead(store, args)
+            : { error: `Unknown tool: ${name}` },
         isEscalation: false,
       };
     case "get_product_by_code":
@@ -1021,13 +1065,13 @@ function executeStoreTool(
             ? args.workingHours.trim()
             : isClinicLead
               ? "من السبت إلى الخميس، 10 صباحاً - 10 مساءً"
-              : "لم تُحدد في المحادثة — تُؤكَّد مع صاحب النشاط",
+              : UNCONFIRMED_FIELD,
         closedWeekdays: isClinicLead ? [5] : [],
         installments: { tabby: hasTabbyTamara, tamara: hasTabbyTamara },
         cancellationPolicy:
           isClinicLead
           ? "يمكن إلغاء أو تعديل الموعد بالتنسيق مع الاستقبال قبل الموعد بوقت كافٍ."
-          : "لم تُحدد في المحادثة — تُؤكَّد مع صاحب النشاط",
+          : UNCONFIRMED_FIELD,
         receptionEmail:
           typeof args.contactEmail === "string" ? args.contactEmail.trim() : "",
         receptionPhone:
@@ -1366,6 +1410,10 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
       contents.push({ role: "model", parts: [{ text: turn.modelText }] });
     }
   }
+  const orderContext: CaptureOrderContext = {
+    lastAssistantText: contents.at(-1)?.role === "model" ? contents.at(-1)?.parts?.[0]?.text : undefined,
+    customerText: trimmedMessage,
+  };
   contents.push({ role: "user", parts: [{ text: trimmedMessage }] });
 
   const toolCalls: ToolCallTrace[] = [];
@@ -1420,11 +1468,18 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
       }
 
       const functionResponseParts: Part[] = [];
+      let customerReply = "";
 
       for (const call of pendingCalls) {
         const toolName = call.name ?? "unknown";
         const toolArgs = (call.args ?? {}) as Record<string, unknown>;
-        const { result, isEscalation } = executeStoreTool(store, toolName, toolArgs, new Date(now));
+        const { result, isEscalation } = executeStoreTool(
+          store,
+          toolName,
+          toolArgs,
+          new Date(now),
+          orderContext
+        );
 
         if (isEscalation) {
           handedOff = true;
@@ -1436,6 +1491,18 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
             status: "pending_reception_confirmation",
             resolvedDate: String(result.resolvedDate),
           };
+        }
+
+        // Order summaries and confirmations are written in code and sent as they are.
+        if (typeof result.customerReply === "string") {
+          customerReply = result.customerReply;
+          if (result.ok === true) {
+            booking = {
+              referenceId: String(result.referenceId),
+              status: "pending_team_confirmation",
+              kind: toolName === "capture_order_request" ? "order" : "lead",
+            };
+          }
         }
 
         if (toolName === "capture_clinic_onboarding_lead" && result.ok === true) {
@@ -1464,6 +1531,11 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
             response: decodeUrlsForModelPrompt(modelResponsePayload),
           },
         });
+      }
+
+      if (customerReply) {
+        finalReply = customerReply;
+        break;
       }
 
       contents.push({
@@ -1507,6 +1579,8 @@ export async function runSalesAgent(input: RunSalesAgentInput): Promise<SalesAge
     finalReply = handedOff
       ? `تم تحويل طلبك لفريق *رَدّك*، وسيتواصلون معك قريباً. كما يمكنك التواصل مباشرة على ${store.config.humanHandoffPhone}.`
       : `حياك الله في *رَدّك* 🌿 يسعدني أخدمك بتفاصيل عرض الإطلاق أو تجهيز نسخة تجريبية مجانية لنشاطك.`;
+  } else if (!finalReply && getGeneralBusinessType(store.config)) {
+    finalReply = buildBusinessReply(store, handedOff ? "handoff" : "hello");
   } else if (!finalReply && isClinicStore(store.config)) {
     finalReply = handedOff
       ? store.config.isDemo

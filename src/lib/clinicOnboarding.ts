@@ -9,6 +9,8 @@
  */
 import { z } from "zod";
 import {
+  BUSINESS_TYPES,
+  type BusinessType,
   ClinicCatalogSchema,
   StoreConfigSchema,
   type Product,
@@ -23,9 +25,11 @@ export type WhatsAppMode = "new_sim" | "coexistence";
 export type PricingMode = "manual" | "whatsapp_attachment";
 export type PriceType = "fixed" | "from";
 
-/** Kind of business behind the request. Optional everywhere so older intake files keep working. */
-export const BUSINESS_TYPES = ["store", "restaurant", "salon", "clinic", "other"] as const;
-export type BusinessType = (typeof BUSINESS_TYPES)[number];
+/** Optional everywhere so older intake files keep working (they keep producing clinic files). */
+export { BUSINESS_TYPES, type BusinessType };
+
+/** Stored when a chat lead did not give working hours or a policy. Never shown to customers of general businesses. */
+export const UNCONFIRMED_FIELD = "لم تُحدد في المحادثة — تُؤكَّد مع صاحب النشاط";
 
 export const BUSINESS_TYPE_LABELS: Record<BusinessType, string> = {
   store: "متجر إلكتروني",
@@ -37,11 +41,6 @@ export const BUSINESS_TYPE_LABELS: Record<BusinessType, string> = {
 
 export function parseBusinessType(value: unknown): BusinessType | undefined {
   return BUSINESS_TYPES.find((t) => t === value);
-}
-
-/** The generator only produces clinic-flavoured files; other business types need their wording adapted. */
-export function needsManualTenantSetup(type: BusinessType | undefined): boolean {
-  return type !== undefined && type !== "clinic";
 }
 
 export interface ClinicOnboardingService {
@@ -62,7 +61,7 @@ export interface ClinicOnboardingInstallments {
 }
 
 export interface ClinicOnboardingSubmission {
-  /** Business type picked on /onboard or in chat. Never written to config.json. */
+  /** Picked on /onboard or in chat; decides the generated wording and tool. */
   businessType?: BusinessType;
   /** Arabic business name (field name kept for intake-file compatibility). */
   clinicName: string;
@@ -320,13 +319,13 @@ function effectiveBranches(input: Pick<ClinicOnboardingSubmission, "branches" | 
   return unique.length > 0 ? unique : [input.city.trim()].filter(Boolean);
 }
 
-export function buildInstallmentsText(inst: ClinicOnboardingInstallments): string {
+export function buildInstallmentsText(inst: ClinicOnboardingInstallments, contact = "الاستقبال"): string {
   const providers = [inst.tabby ? "تابي (Tabby)" : "", inst.tamara ? "تمارا (Tamara)" : ""].filter(Boolean);
   const note = inst.note?.trim();
   const base =
     providers.length > 0
       ? `متاح التقسيط عبر ${providers.join(" و")} حسب شروط مزود الخدمة.`
-      : "يرجى التواصل مع الاستقبال لمعرفة خيارات الدفع والتقسيط المتاحة.";
+      : `يرجى التواصل مع ${contact} لمعرفة خيارات الدفع والتقسيط المتاحة.`;
   return note ? `${base} ${note}` : base;
 }
 
@@ -350,6 +349,130 @@ function buildQuickPrompts(services: ClinicOnboardingService[]): string[] {
   return Array.from(new Set(prompts));
 }
 
+type GeneralBusinessType = Exclude<BusinessType, "clinic">;
+
+/** Generated wording per business type. Clinics (and intakes without a type) keep the original clinic texts. */
+const BUSINESS_TEXT: Record<
+  GeneralBusinessType,
+  {
+    niche: string;
+    footer: string;
+    category: string;
+    codePrefix: string;
+    does: string;
+    dataUse: string;
+    ask: string;
+    listQuestion: string;
+    action: string;
+    where: string;
+    prices: string;
+  }
+> = {
+  store: {
+    niche: "متجر إلكتروني",
+    footer: "ردود وطلبات متجرك 24 ساعة",
+    category: "المنتجات",
+    codePrefix: "PRD",
+    does: "للطلبات",
+    dataUse: "الاسم ورقم الجوال وعنوان التوصيل) تُستخدم فقط لتجهيز طلبكم وتوصيله",
+    ask: "تقدرون تسألون عن المنتجات والأسعار أو تطلبون مباشرة من هنا.",
+    listQuestion: "وش المنتجات المتوفرة عندكم؟",
+    action: "أبغى أطلب",
+    where: "كيف التوصيل وكم مدته؟",
+    prices: "الأسعار والمنتجات من قائمة المتجر المعتمدة فقط",
+  },
+  restaurant: {
+    niche: "مطعم أو كافيه",
+    footer: "ردود وطلبات مطعمك 24 ساعة",
+    category: "المنيو",
+    codePrefix: "ITM",
+    does: "للطلبات",
+    dataUse: "الاسم ورقم الجوال وعنوان التوصيل) تُستخدم فقط لتجهيز طلبكم وتوصيله",
+    ask: "تقدرون تسألون عن المنيو والأسعار أو تطلبون مباشرة من هنا.",
+    listQuestion: "وش عندكم في المنيو؟",
+    action: "أبغى أطلب",
+    where: "توصلون لوين ومتى الدوام؟",
+    prices: "الأصناف والأسعار من المنيو المعتمد فقط",
+  },
+  salon: {
+    niche: "صالون أو مركز تجميل",
+    footer: "استقبال وحجوزات صالونك 24 ساعة",
+    category: "الخدمات",
+    codePrefix: "SRV",
+    does: "للحجوزات",
+    dataUse: "الاسم ورقم الجوال وتفاصيل الموعد) تُستخدم فقط لتأكيد موعدكم",
+    ask: "تقدرون تسألون عن الخدمات والأسعار أو تحجزون موعدكم مباشرة.",
+    listQuestion: "وش الخدمات اللي تقدمونها؟",
+    action: "أبغى أحجز موعد",
+    where: "وين فروعكم وأوقات الدوام؟",
+    prices: "الأسعار والخدمات من القائمة المعتمدة فقط",
+  },
+  other: {
+    niche: "خدمات",
+    footer: "ردود واستفسارات عملائك 24 ساعة",
+    category: "الخدمات",
+    codePrefix: "SRV",
+    does: "لخدمة العملاء",
+    dataUse: "الاسم ورقم الجوال وتفاصيل الطلب) تُستخدم فقط ليتواصل معكم فريقنا بخصوص طلبكم",
+    ask: "تقدرون تسألون عن خدماتنا وأسعارها أو تتركون طلبكم ويتواصل معكم الفريق.",
+    listQuestion: "وش الخدمات اللي تقدمونها؟",
+    action: "أبغى أحد يتواصل معي",
+    where: "وين موقعكم وأوقات الدوام؟",
+    prices: "الأسعار والخدمات من القائمة المعتمدة فقط",
+  },
+};
+
+function buildGeneralBusinessConfig(
+  type: GeneralBusinessType,
+  input: ClinicOnboardingSubmission,
+  base: { slug: string; name: string; city: string; branches: string[]; closedWeekdays: number[] }
+) {
+  const t = BUSINESS_TEXT[type];
+  const confirmed = (value: string, fallback: string) =>
+    value.trim() === UNCONFIRMED_FIELD ? fallback : value.trim();
+  const policy = confirmed(input.cancellationPolicy, "يوضحها لكم فريقنا عند التواصل.");
+  const takesOrders = type === "store" || type === "restaurant";
+  const first = input.services.find((s) => s.name.trim());
+  const offer = input.services.find((s) => s.offerNote?.trim());
+
+  return {
+    slug: base.slug,
+    businessType: type,
+    vertical: type === "salon" ? ("clinic" as const) : ("ecommerce" as const),
+    isDemo: false,
+    storeName: base.name,
+    niche: `${t.niche} في ${base.city}`,
+    brandFooter: `مدعوم من رَدّك — ${t.footer}`,
+    tagline: `رَدّك — ${t.footer} على واتساب`,
+    dialect: "Saudi Arabic",
+    currency: "ريال",
+    branches: base.branches,
+    closedWeekdays: base.closedWeekdays,
+    workingHours: confirmed(input.workingHours, "يوضحها لكم فريقنا عند التواصل."),
+    installments: buildInstallmentsText(input.installments ?? { tabby: false, tamara: false }, "الفريق"),
+    ...(type === "salon" ? { cancellationPolicy: policy } : { returnPolicy: policy }),
+    ...(takesOrders
+      ? {
+          shippingPolicy: `الفروع أو مناطق التوصيل: ${base.branches.join("، ")}. رسوم التوصيل ووقته يؤكدها الفريق مع كل طلب.`,
+        }
+      : {}),
+    humanHandoffPhone: PLACEHOLDER_HANDOFF_PHONE,
+    reassuranceText: `🔒 ${t.prices}، وبياناتكم تُستخدم لخدمة طلبكم فقط.`,
+    greetingMessage:
+      `يا هلا ومرحباً بكم في ${base.name} 🌿\n` +
+      `تتحدثون الآن مع المساعد الآلي ${t.does} (رَدّك). البيانات التي تشاركونها (${t.dataUse}.\n` +
+      `كيف أقدر أخدمكم اليوم؟ ${t.ask}`,
+    quickPrompts: Array.from(
+      new Set([
+        first ? `كم سعر ${first.name.trim()}؟` : t.listQuestion,
+        offer ? `وش تفاصيل عرض ${offer.name.trim()}؟` : "عندكم عروض حالياً؟",
+        t.action,
+        t.where,
+      ])
+    ),
+  };
+}
+
 /**
  * Validates the intake and produces `config.json` + `catalog.json` matching the exact tenant schemas.
  * Throws `ClinicOnboardingError` on any blocking issue (demo- slug, secrets, missing approval, ...).
@@ -367,6 +490,8 @@ export function buildClinicFilesFromOnboarding(
   const branches = effectiveBranches(input);
   const warnings: string[] = [];
   const today = riyadhIsoDate(now);
+  const generalType = input.businessType && input.businessType !== "clinic" ? input.businessType : null;
+  const text = generalType ? BUSINESS_TEXT[generalType] : null;
 
   const catalog: Product[] = input.services.map((s, idx) => {
     const name = s.name.trim();
@@ -375,17 +500,17 @@ export function buildClinicFilesFromOnboarding(
     const offerEndsAt = offerNote ? s.offerEndsAt?.trim() || undefined : undefined;
     const svcBranches = (s.branches ?? []).map((b) => b.trim()).filter(Boolean);
     if (offerEndsAt && today > offerEndsAt) {
-      warnings.push(`offer_already_expired: "${name}" (${offerEndsAt}) — it will never be shown to patients`);
+      warnings.push(`offer_already_expired: "${name}" (${offerEndsAt}) — it will never be shown to ${text ? "customers" : "patients"}`);
     }
     const priceText = s.priceType === "from" ? `يبدأ من ${s.price} ريال` : `${s.price} ريال`;
     const item: Product = {
-      code: `SRV-${String(idx + 1).padStart(2, "0")}`,
+      code: `${text?.codePrefix ?? "SRV"}-${String(idx + 1).padStart(2, "0")}`,
       name,
-      category: "خدمات العيادة",
+      category: text?.category ?? "خدمات العيادة",
       price: s.price,
       priceType: s.priceType,
       inStock: true,
-      description: `${name} — ${priceText}${duration ? ` — المدة: ${duration}` : ""}. السعر معتمد من إدارة العيادة.`,
+      description: `${name} — ${priceText}${duration ? ` — المدة: ${duration}` : ""}. السعر معتمد من ${text ? "إدارة النشاط" : "إدارة العيادة"}.`,
     };
     if (duration) item.duration = duration;
     if (offerNote) item.offerNote = offerNote;
@@ -396,7 +521,7 @@ export function buildClinicFilesFromOnboarding(
 
   const closedWeekdays = Array.from(new Set(input.closedWeekdays ?? [5])).sort((a, b) => a - b);
 
-  const rawConfig = {
+  const clinicConfig = {
     slug,
     vertical: "clinic" as const,
     isDemo: false,
@@ -419,11 +544,17 @@ export function buildClinicFilesFromOnboarding(
     greetingMessage: buildOnboardedClinicGreeting(clinicName),
     quickPrompts: buildQuickPrompts(input.services),
   };
+  const rawConfig = generalType
+    ? buildGeneralBusinessConfig(generalType, input, { slug, name: clinicName, city, branches, closedWeekdays })
+    : clinicConfig;
+  if (generalType && [input.workingHours, input.cancellationPolicy].some((v) => v.trim() === UNCONFIRMED_FIELD)) {
+    warnings.push("unconfirmed_fields: working hours or policy were not given in chat; confirm them with the owner");
+  }
   warnings.push(
-    `humanHandoffPhone_placeholder: set the clinic's PUBLIC patient-facing number in src/stores/${slug}/config.json before go-live`
+    `humanHandoffPhone_placeholder: set the ${text ? "business's PUBLIC customer-facing" : "clinic's PUBLIC patient-facing"} number in src/stores/${slug}/config.json before go-live`
   );
   if (catalog.length === 0) {
-    warnings.push(`catalog_empty: fill src/stores/${slug}/catalog.json with the clinic's approved services`);
+    warnings.push(`catalog_empty: fill src/stores/${slug}/catalog.json with the ${text ? "business's" : "clinic's"} approved services`);
   }
 
   const config = StoreConfigSchema.parse(rawConfig);
@@ -491,7 +622,10 @@ export function buildOnboardingSummaryText(input: ClinicOnboardingSubmission): s
     "",
     `🕘 أوقات العمل: ${input.workingHours}`,
     `📅 أيام الإجازة: ${closed.length ? closed.join("، ") : "لا يوجد"}`,
-    `💳 التقسيط: ${buildInstallmentsText(input.installments ?? { tabby: false, tamara: false })}`,
+    `💳 التقسيط: ${buildInstallmentsText(
+      input.installments ?? { tabby: false, tamara: false },
+      input.businessType && input.businessType !== "clinic" ? "الفريق" : undefined
+    )}`,
     `↩️ الإلغاء/التعديل: ${input.cancellationPolicy}`,
     `📱 ربط واتساب: ${WHATSAPP_MODE_LABELS[input.whatsappMode]}`,
     "",
@@ -545,24 +679,28 @@ export function buildOnboardingWhatsAppUrl(text: string, phone?: string): string
 export function formatOnboardingAgentPrompt(input: ClinicOnboardingSubmission): string {
   const slug = resolveSlug(input);
   const attachment = input.pricingMode === "whatsapp_attachment";
+  const type = input.businessType;
+  const kind = type && type !== "clinic" ? (type === "other" ? "business" : type) : "clinic";
+  const audience = kind === "clinic" ? "patient" : "customer";
+  const usesBookingSheet = kind === "clinic" || kind === "salon";
   return [
-    `Onboard a new LIVE Raddak clinic tenant "${input.clinicName}" (slug: ${slug}, city: ${input.city}) in wa-sales-concierge.`,
-    ...(needsManualTenantSetup(input.businessType)
-      ? [
-          `⚠️ Business type is "${input.businessType}" (${businessTypeLabel(input.businessType)}), NOT a clinic. new-clinic generates clinic wording (vertical, greeting, niche, "خدمات العيادة", booking flow): adapt config.json and catalog.json to this business before sharing the demo.`,
-        ]
-      : []),
+    `Onboard a new LIVE Raddak ${kind} tenant "${input.clinicName}" (slug: ${slug}, city: ${input.city}) in wa-sales-concierge.`,
+    ...(kind === "clinic"
+      ? []
+      : [`Business type: ${businessTypeLabel(type)}. new-clinic generates the matching texts and tool; keep "businessType" in config.json.`]),
     "",
     `1. Save the intake file as ./${slug}-intake.json (do NOT commit it — it contains reception contact + approver PII).`,
     `2. Run: npm run new-clinic -- --from ./${slug}-intake.json`,
     attachment
-      ? `3. The clinic sent its price list as PDF/images over WhatsApp. Extract every service into src/stores/${slug}/catalog.json using the existing clinic catalog schema (code, name, category, price, priceType "fixed"|"from", inStock: true, description, optional duration, offerNote, offerEndsAt YYYY-MM-DD, branches). Use priceType "from" whenever the list says "يبدأ من"/"ابتداءً من". Never invent prices, offers or services.`
+      ? `3. The ${kind} sent its price list as PDF/images over WhatsApp. Extract every service into src/stores/${slug}/catalog.json using the existing ClinicCatalogSchema (code, name, category, price, priceType "fixed"|"from", inStock: true, description, optional duration, offerNote, offerEndsAt YYYY-MM-DD, branches). Use priceType "from" whenever the list says "يبدأ من"/"ابتداءً من". Never invent prices, offers or services.`
       : `3. Review src/stores/${slug}/catalog.json against the approved services below (priceType and offerEndsAt must be preserved).`,
-    `4. Replace the placeholder humanHandoffPhone (${PLACEHOLDER_HANDOFF_PHONE}) with the clinic's confirmed PUBLIC patient-facing number.`,
-    `5. Keep receptionEmail / receptionPhone OUT of git: put RECEPTION_EMAIL in the clinic's Apps Script properties (scripts/google-sheet-booking-webhook.gs).`,
+    `4. Replace the placeholder humanHandoffPhone (${PLACEHOLDER_HANDOFF_PHONE}) with the ${kind}'s confirmed PUBLIC ${audience}-facing number.`,
+    usesBookingSheet
+      ? `5. Keep receptionEmail / receptionPhone OUT of git: put RECEPTION_EMAIL in the ${kind}'s Apps Script properties (scripts/google-sheet-booking-webhook.gs).`
+      : `5. Keep receptionEmail / receptionPhone OUT of git. Orders and leads arrive on Telegram; set TELEGRAM_CHAT_ID_<SLUG> in Vercel to also alert the ${kind}'s own team chat.`,
     `6. Run npm test, npx tsc --noEmit and npm run build.`,
     "",
-    `⚠️ IMPORTANT: any prices extracted from images/PDFs MUST be reviewed and approved by the clinic on /demo/${slug} before go-live. Do not route the WhatsApp number until the clinic confirms.`,
+    `⚠️ IMPORTANT: any prices extracted from images/PDFs MUST be reviewed and approved by the ${kind} on /demo/${slug} before go-live. Do not route the WhatsApp number until the ${kind} confirms.`,
     "",
     "Approved intake summary:",
     buildOnboardingSummaryText(input),

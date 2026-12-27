@@ -343,7 +343,7 @@ export function captureBookingRequest(
     return {
       ok: false,
       error: "service_not_in_catalog",
-      hint: "الخدمة غير موجودة في قائمة خدمات العيادة المعتمدة؛ وضّح ذلك واعرض التحويل للاستقبال.",
+      hint: `الخدمة غير موجودة في ${store.config.businessType === "salon" ? "قائمة الخدمات المعتمدة" : "قائمة خدمات العيادة المعتمدة"}؛ وضّح ذلك واعرض التحويل للاستقبال.`,
     };
   }
 

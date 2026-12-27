@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  type BusinessType,
   CatalogSchema,
   ClinicCatalogSchema,
   type EscalateToHumanArgs,
@@ -107,7 +108,7 @@ export function loadStore(slug: string, options?: { bypassCache?: boolean }): Lo
   assertNoSecretsInConfig(rawConfig, cleanSlug);
   const config = StoreConfigSchema.parse(rawConfig);
   // Clinics may ship an empty catalog ([]) right after scaffolding; e-commerce stays strict.
-  const catalog: Product[] = isClinicStore(config)
+  const catalog: Product[] = isClinicStore(config) || config.businessType
     ? ClinicCatalogSchema.parse(rawCatalog)
     : CatalogSchema.parse(rawCatalog);
 
@@ -119,6 +120,23 @@ export function loadStore(slug: string, options?: { bypassCache?: boolean }): Lo
 /** Returns true when the tenant runs the clinic vertical. Omitted vertical => e-commerce. */
 export function isClinicStore(config: Pick<StoreConfig, "vertical">): boolean {
   return config.vertical === "clinic";
+}
+
+/** Business type for tenants with their own wording. Null for clinics and every pre-existing tenant. */
+export function getGeneralBusinessType(
+  config: Pick<StoreConfig, "businessType">
+): Exclude<BusinessType, "clinic"> | null {
+  return config.businessType && config.businessType !== "clinic" ? config.businessType : null;
+}
+
+/** Stores and restaurants that opted into order capture. */
+export function isOrderStore(config: Pick<StoreConfig, "businessType">): boolean {
+  return config.businessType === "store" || config.businessType === "restaurant";
+}
+
+/** True until the developer sets the tenant's real public number. Never show it to customers. */
+export function isPlaceholderPhone(phone: string): boolean {
+  return phone.replace(/\D/g, "") === "966500000000";
 }
 
 /** Today's calendar date in Asia/Riyadh as `YYYY-MM-DD`. */
@@ -280,7 +298,8 @@ export function getProductByCode(
   args: GetProductByCodeArgs,
   now: Date = new Date()
 ): Record<string, unknown> {
-  const clinic = isClinicStore(store.config);
+  // Onboarded tenants use offers / "from" prices whatever their business type is.
+  const clinic = isClinicStore(store.config) || getGeneralBusinessType(store.config) !== null;
   const present = (p: Product): unknown =>
     clinic ? presentClinicService(p, store.config.currency, now) : p;
   const rawCode = (args.code ?? "").trim();
@@ -337,7 +356,8 @@ export function searchProducts(
   args: SearchProductsArgs,
   now: Date = new Date()
 ): Record<string, unknown> {
-  const clinic = isClinicStore(store.config);
+  // Onboarded tenants use offers / "from" prices whatever their business type is.
+  const clinic = isClinicStore(store.config) || getGeneralBusinessType(store.config) !== null;
   const { query = "", maxPrice, category, inStockOnly = false } = args;
 
   let candidates = store.catalog.filter((product) => {
@@ -538,6 +558,7 @@ export function getStorePolicy(
 
   return {
     topic: "all",
+    ...(getGeneralBusinessType(config) ? { branches: config.branches ?? [] } : {}),
     storeName: config.storeName,
     currency: config.currency,
     shippingPolicy: config.shippingPolicy,
@@ -546,7 +567,9 @@ export function getStorePolicy(
       config.returnPolicy ??
       "يرجى التواصل مع خدمة العملاء لمعرفة تفاصيل الاستبدال والاسترجاع حسب نوع القطعة.",
     workingHours: config.workingHours,
-    humanHandoffPhone: config.humanHandoffPhone,
+    ...(getGeneralBusinessType(config) && isPlaceholderPhone(config.humanHandoffPhone)
+      ? {}
+      : { humanHandoffPhone: config.humanHandoffPhone }),
   };
 }
 
@@ -616,7 +639,9 @@ export function escalateToHuman(
     // Demo clinics use a placeholder number that must never be surfaced to patients.
     ...(isClinicStore(store.config) && isDemoStore(store.config)
       ? { demoNote: "نسخة تجريبية: لا تذكر أي رقم هاتف للاستقبال." }
-      : { humanHandoffPhone: store.config.humanHandoffPhone }),
+      : getGeneralBusinessType(store.config) && isPlaceholderPhone(store.config.humanHandoffPhone)
+        ? {}
+        : { humanHandoffPhone: store.config.humanHandoffPhone }),
     workingHours: store.config.workingHours,
     reason: args.reason,
     customerSummary: args.customerSummary,

@@ -1,5 +1,9 @@
 import { isWhatsAppBsuid, normalizeWhatsAppPhone } from "./inbox-store";
+import { formatOrderLines } from "./orders";
+import { isRegisteredOrderText } from "./orderText";
 import { logSafe, safeErrorCode } from "./safeLog";
+import type { OrderDetails } from "./types";
+import { normalizeEnvSlug } from "./whatsappTenants";
 
 const TELEGRAM_TIMEOUT_MS = 5_000;
 const IMPORTANT_COOLDOWN_MS = 30 * 60 * 1_000;
@@ -51,6 +55,15 @@ function getChatIds(): string[] {
     .split(",")
     .map((id) => id.trim())
     .filter((id) => id.length > 0 && !CHAT_ID_PLACEHOLDERS.has(id));
+}
+
+/** Optional chat of the business's own team, e.g. TELEGRAM_CHAT_ID_LAMSA_JEDDAH, alerted besides the admin chat. */
+function getTeamChatIds(slug: string): string[] {
+  const team = (process.env[`TELEGRAM_CHAT_ID_${normalizeEnvSlug(slug)}`] ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+  return Array.from(new Set([...team, ...getChatIds()]));
 }
 
 function getNotifyMode(): TelegramNotifyMode {
@@ -115,6 +128,8 @@ function buildInboundAlertHtml(input: TelegramInboundAlertInput): string {
     header = "🚨 <b>طلب تدخل بشري فوري — رَدّك</b>";
   } else if (input.aiPaused) {
     header = "👤 <b>رسالة من عميل (البوت متوقف — بانتظار ردك)</b>";
+  } else if (input.hasBooking && isRegisteredOrderText(input.aiReply)) {
+    header = "🛒 <b>العميل أكد طلبه — رَدّك</b>";
   } else if (input.hasBooking) {
     header = "📅 <b>طلب حجز / ديمو جديد — رَدّك</b>";
   } else if (input.isNewLead) {
@@ -255,6 +270,49 @@ export async function notifyTelegramInboundAlert(
     });
     return { ok: false, sent: false, error: errorCode };
   }
+}
+
+/** Structured order / lead alert for the business team. */
+export async function sendTelegramOrderAlert(params: {
+  storeSlug: string;
+  storeName: string;
+  referenceId: string;
+  order: OrderDetails;
+  conversationPhone?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<TelegramNotifyResult> {
+  const token = getBotToken();
+  const chatIds = getTeamChatIds(params.storeSlug);
+  if (!token || chatIds.length === 0) return { ok: false, sent: false, skippedReason: "not_configured" };
+
+  const { order } = params;
+  const lines =
+    order.kind === "order"
+      ? formatOrderLines(order).map((l) => l.replace(/\*/g, ""))
+      : [
+          `• المطلوب: ${order.notes ?? ""}`,
+          `• الاسم: ${order.customerName}`,
+          `• الجوال: ${order.phone}`,
+          ...(order.deliveryLocation ? [`• الموقع: ${order.deliveryLocation}`] : []),
+        ];
+  const title = order.kind === "order" ? "🛒 <b>طلب جديد" : "🙋 <b>عميل مهتم جديد";
+  const inboxUrl = `${getAppBaseUrl()}/inbox/${encodeURIComponent(params.storeSlug)}`;
+
+  return postTelegramMessage({
+    token,
+    chatIds,
+    text:
+      `${title} — ${escapeTelegramHtml(params.storeName)}</b>\n` +
+      `رقم الطلب: <code>${escapeTelegramHtml(params.referenceId)}</code>\n\n` +
+      `${lines.map(escapeTelegramHtml).join("\n")}\n\n` +
+      "⏳ <i>بانتظار تأكيد الفريق مع العميل.</i>",
+    buttonText: "💬 فتح المحادثة",
+    buttonUrl: params.conversationPhone
+      ? `${inboxUrl}?phone=${encodeURIComponent(normalizeWhatsAppPhone(params.conversationPhone) || params.conversationPhone)}`
+      : inboxUrl,
+    slug: params.storeSlug,
+    fetchImpl: params.fetchImpl,
+  });
 }
 
 export async function sendTelegramTestNotification(opts?: {

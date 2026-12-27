@@ -27,7 +27,7 @@ import {
   WA_DEDUP_TTL_SECONDS,
 } from "./inbox-store";
 import { logSafe, safeErrorCode } from "./safeLog";
-import { isClinicStore, isDemoStore, loadStore } from "./store";
+import { getGeneralBusinessType, isClinicStore, isDemoStore, isOrderStore, loadStore } from "./store";
 import {
   forwardWhatsAppMediaToTelegram,
   isTelegramConfigured,
@@ -564,7 +564,12 @@ export function getWebhookDefaultDependencies(): WebhookDependencies | undefined
 function buildNonTextReply(store: LoadedStore): string {
   const { config } = store;
   if (isRaddakSalesStore(config)) {
-    return `تم استلام المرفق بنجاح وحوّلناه لفريق التجهيز في *رَدّك* ✅🌿\nإذا كانت هذه قائمة أسعار عيادتكم ففريقنا بيراجعها فوراً، وللمحادثة السريعة أخدمك هنا عبر الرسائل النصية — ياليت ترسل لي *اسم العيادة والمدينة* عشان نربطها بطلب النسخة التجريبية المجانية!`;
+    return `تم استلام المرفق بنجاح وحوّلناه لفريق التجهيز في *رَدّك* ✅🌿\nإذا كانت هذه تفاصيل منتجاتكم أو خدماتكم وأسعارها ففريقنا بيراجعها فوراً، وللمحادثة السريعة أخدمك هنا عبر الرسائل النصية — ياليت ترسل لي *اسم النشاط والمدينة* عشان نربطها بطلب النسخة التجريبية المجانية!`;
+  }
+  const businessType = getGeneralBusinessType(config);
+  if (businessType) {
+    const ask = isOrderStore(config) ? "اسم المنتج أو الصنف اللي تبونه" : "استفساركم أو طلبكم";
+    return `يا هلا ومرحباً بكم في ${config.storeName} 🌿\nحالياً أقدر أخدمكم عبر الرسائل النصية فقط 🙏 ياليت ترسلون ${ask} كتابةً، وأبشروا بالرد السريع.`;
   }
   if (isClinicStore(config)) {
     const contact = isDemoStore(config) ? "" : `، أو تواصلوا مباشرة مع الاستقبال على ${config.humanHandoffPhone}`;

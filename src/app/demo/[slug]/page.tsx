@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { notFound } from "next/navigation";
 import WhatsAppSimulator from "@/components/WhatsAppSimulator";
 import { isGeminiConfigured } from "@/lib/agent";
-import { isClinicStore, loadStore, StoreNotFoundError } from "@/lib/store";
+import { getGeneralBusinessType, isClinicStore, isPlaceholderPhone, loadStore, StoreNotFoundError } from "@/lib/store";
 import type { LoadedStore } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -25,13 +25,18 @@ export async function generateMetadata({
     const storeName = store.config.storeName;
     const clinic = isClinicStore(store.config);
     const isRaddakSales = slug === "raddak-sales";
+    const general = getGeneralBusinessType(store.config) !== null;
     const title = isRaddakSales
       ? "تجربة مساعد رَدّك الذكي لنشاطك التجاري على واتساب | رَدّك"
+      : general
+        ? `تجربة المساعد الذكي — ${storeName} | رَدّك`
       : clinic
         ? `تجربة موظف الحجوزات الذكي — ${storeName} | رَدّك`
         : `تجربة المساعد الذكي — ${storeName}`;
     const description = isRaddakSales
       ? "تحدث مباشرة مع مساعد رَدّك الذكي وتعرّف على عرض الإطلاق (490 ريال/شهرياً) والنسخة التجريبية المجانية لنشاطك التجاري خلال 24 ساعة."
+      : general
+        ? `جرّبوا المساعد الذكي لـ ${storeName} على واتساب: رد فوري باللهجة السعودية من القائمة المعتمدة واستقبال طلبات العملاء 24 ساعة.`
       : clinic
         ? "موظفة حجوزات ذكية على واتساب 24 ساعة باللهجة السعودية — ردود فورية من أسعار العيادة المعتمدة وحجز جاهز للاستقبال."
         : `جرّب مستشار المبيعات الذكي المخصص لمتجر ${storeName}: رد فوري على الأسعار وتوفر القطع وتابي وتمارا وروابط الشراء المباشرة.`;
@@ -171,6 +176,7 @@ export default async function DemoStorePage({
   const apiKeyConfigured = isGeminiConfigured();
   const { config } = store;
   const clinic = isClinicStore(config);
+  const businessType = getGeneralBusinessType(config);
   const quickPrompts =
     config.quickPrompts && config.quickPrompts.length > 0
       ? config.quickPrompts
@@ -189,7 +195,8 @@ export default async function DemoStorePage({
   return (
     <WhatsAppSimulator
       vertical={clinic ? "clinic" : "ecommerce"}
-      isDemo={config.isDemo === true}
+      businessType={businessType ?? undefined}
+      isDemo={config.isDemo === true || (businessType !== null && isPlaceholderPhone(config.humanHandoffPhone))}
       demoBadge={demoBadge}
       brandFooter={config.brandFooter}
       storeSlug={store.config.slug}

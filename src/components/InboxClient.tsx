@@ -4,6 +4,15 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import BrandMark from "@/components/landing/BrandMark";
 import type { InboxConversation, InboxMessage, InboxStorageMode, PausedReason } from "@/lib/inbox-store";
 import type { StoredOnboardingRecord } from "@/lib/onboarding-pipeline";
+import { isRegisteredOrderText } from "@/lib/orderText";
+
+function OrderBadge() {
+  return (
+    <span className="rounded-full bg-[#C9A44C] text-[#04251C] px-2 py-0.5 text-[10px] font-bold whitespace-nowrap">
+      🛒 طلب مسجّل
+    </span>
+  );
+}
 
 function downloadJsonFile(filename: string, data: unknown): void {
   const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
@@ -1377,6 +1386,7 @@ export default function InboxClient({
                       >
                         {conv.aiPaused ? "⏸️ متوقف / تدخل بشري" : "🤖 الرد الذكي يعمل"}
                       </span>
+                      {isRegisteredOrderText(conv.lastMessageText) && <OrderBadge />}
 
                       {conv.unreadCount > 0 && (
                         <span className="shrink-0 min-w-[20px] h-5 rounded-full bg-[#063B2C] text-white text-[10px] font-bold flex items-center justify-center px-1.5">
@@ -1566,6 +1576,7 @@ export default function InboxClient({
                                   ? "👨‍💼 رد بشري (فريق رَدّك)"
                                   : "🤖 مساعد رَدّك (AI)"}
                             </span>
+                            {!isCustomer && isRegisteredOrderText(msg.text) && <OrderBadge />}
                             {msg.handedOff && (
                               <span className="rounded-full bg-amber-100 border border-amber-300 text-amber-900 px-2 py-0.5 text-[10px] font-semibold">
                                 تحويل للفريق
@@ -1825,7 +1836,7 @@ export default function InboxClient({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="طلبات تفعيل العيادات"
+          aria-label="طلبات تفعيل الأنشطة"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-5"
           onClick={() => setOnboardModalOpen(false)}
         >
@@ -1836,7 +1847,7 @@ export default function InboxClient({
             <div className="shrink-0 bg-[#04251C] text-white px-4 sm:px-5 py-3.5 border-b border-[#C9A44C]/40 flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-[#E5CC8C]">
-                  📋 طلبات تفعيل العيادات ({onboardRecords.length})
+                  📋 طلبات تفعيل الأنشطة ({onboardRecords.length})
                 </h2>
                 <p className="text-[11px] text-white/70">
                   واردة من استمارة الموقع (/onboard) أو محادثات واتساب الذكية

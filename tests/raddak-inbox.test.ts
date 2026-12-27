@@ -1831,7 +1831,7 @@ describe("18. VIP Clinic Onboarding Pipeline (/api/onboard, WhatsApp AI Tool, Me
     assert.ok(sentDocs[0].caption.includes("<b>نوع النشاط:</b> عيادة"));
   });
 
-  it("carries the business type to Telegram, keeps old intakes valid, and never writes it to config.json", async () => {
+  it("carries the business type to Telegram and config.json, and keeps old intakes on the clinic output", async () => {
     const submission = {
       businessType: "store",
       clinicName: "متجر لمسة",
@@ -1860,13 +1860,14 @@ describe("18. VIP Clinic Onboarding Pipeline (/api/onboard, WhatsApp AI Tool, Me
     });
     assert.equal(record.businessType, "store");
     assert.equal(record.intakeFile.submission.businessType, "store");
-    assert.equal(JSON.stringify(record.config).includes("businessType"), false);
+    assert.equal(record.config.businessType, "store");
     assert.ok(record.summaryText.includes("نوع النشاط: متجر إلكتروني"));
-    assert.ok(record.agentPrompt.includes("NOT a clinic"));
+    assert.ok(record.agentPrompt.includes("LIVE Raddak store tenant"));
+    assert.equal(/clinic's|patient/.test(record.agentPrompt), false);
     assert.ok(captions[0].includes("<b>نوع النشاط:</b> متجر إلكتروني"));
-    assert.ok(captions[0].includes("ليست عيادة"));
+    assert.equal(captions[0].includes("عيادة"), false);
     assert.ok(captions[0].length <= 1000, "caption must not be cut mid-tag");
-    assert.ok(captions[0].endsWith("</i>"));
+    assert.ok(captions[0].endsWith("</code>"));
 
     // Intake files created before the field existed still parse and generate.
     const { businessType: _dropped, ...legacy } = submission;
@@ -1876,7 +1877,9 @@ describe("18. VIP Clinic Onboarding Pipeline (/api/onboard, WhatsApp AI Tool, Me
       fetchImpl,
     });
     assert.equal(old.record.businessType, undefined);
-    assert.deepEqual(old.record.config, record.config);
+    assert.equal(old.record.config.businessType, undefined);
+    assert.equal(old.record.config.vertical, "clinic");
+    assert.equal(old.record.config.brandFooter, "مدعوم من رَدّك — استقبال وحجوزات عيادتك 24 ساعة");
     assert.ok(captions[1].includes("غير محدد"));
     assert.throws(() => parseClinicOnboardingInput({ submission: { ...submission, businessType: "bank" } }));
   });
