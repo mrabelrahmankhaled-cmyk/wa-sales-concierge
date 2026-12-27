@@ -707,7 +707,7 @@ export function formatOnboardingAgentPrompt(input: ClinicOnboardingSubmission): 
   ].join("\n");
 }
 
-export const DEFAULT_RADDAK_META_ADMIN_EMAIL = "mohamedboody730@gmail.com";
+export const DEFAULT_RADDAK_META_ADMIN_EMAIL = "raddaksa@gmail.com";
 
 export interface MetaActivationChecklist {
   mode: WhatsAppMode;

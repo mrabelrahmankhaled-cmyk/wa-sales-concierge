@@ -2201,11 +2201,11 @@ describe("20. Managed Price Updates, Tailored Meta Activation Checklist & Meta B
   it("builds tailored post-trial Meta activation checklist for coexistence mode", () => {
     const checklist = getMetaActivationChecklist("coexistence");
     assert.equal(checklist.mode, "coexistence");
-    assert.equal(checklist.metaAdminEmail, "mohamedboody730@gmail.com");
+    assert.equal(checklist.metaAdminEmail, "raddaksa@gmail.com");
     const joinedSteps = checklist.steps.join(" ");
     assert.ok(joinedSteps.includes("WhatsApp Business"));
     assert.ok(joinedSteps.includes("13 يوماً"));
-    assert.ok(joinedSteps.includes("mohamedboody730@gmail.com"));
+    assert.ok(joinedSteps.includes("raddaksa@gmail.com"));
     assert.ok(joinedSteps.includes("15 دقيقة"));
     assert.ok(checklist.billingNote.includes("المحادثات أو الحملات التي يبدأها النشاط التجاري نفسه"));
     assert.ok(checklist.billingNote.includes("حساب ميتا الخاص بالنشاط"));
@@ -2232,7 +2232,7 @@ describe("20. Managed Price Updates, Tailored Meta Activation Checklist & Meta B
     for (const expected of [
       "نفس يوم العمل",
       "تاريخ انتهاء تلقائي للعروض المؤقتة",
-      "mohamedboody730@gmail.com",
+      "raddaksa@gmail.com",
       "15 دقيقة",
       "المحادثات أو الحملات التي يبدأها النشاط التجاري نفسه",
       "حساب ميتا الخاص بالنشاط",
