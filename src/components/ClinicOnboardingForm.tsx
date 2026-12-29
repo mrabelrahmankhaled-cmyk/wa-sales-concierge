@@ -1073,6 +1073,17 @@ export default function ClinicOnboardingForm({
             >
               {submitting ? "جاري إرسال واعتماد البيانات..." : "اعتماد وإرسال طلب النسخة التجريبية ✨"}
             </button>
+            {/* New tab, so opening a link never discards what was typed in the form. */}
+            <p className="text-center text-xs leading-relaxed text-[#4D615A]">
+              بإرسال الاستمارة أنت توافق على{" "}
+              <a href="/terms" target="_blank" rel="noopener noreferrer" className="font-semibold text-[#063B2C] underline underline-offset-4">
+                الشروط والأحكام
+              </a>{" "}
+              و
+              <a href="/privacy" target="_blank" rel="noopener noreferrer" className="font-semibold text-[#063B2C] underline underline-offset-4">
+                سياسة الخصوصية
+              </a>
+            </p>
           </form>
         )}
 

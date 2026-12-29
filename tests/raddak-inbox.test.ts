@@ -2368,5 +2368,9 @@ describe("22. Public Marketing Pages Match the General-Business Message", () => 
       assert.ok(offer.includes(fact), `offer missing ${fact}`);
     }
     assert.ok(read("src/app/onboard/page.tsx").includes("استمارة تفعيل نشاطك"));
+    const form = read("src/components/ClinicOnboardingForm.tsx");
+    for (const href of ["/terms", "/privacy"]) {
+      assert.ok(form.includes(`href="${href}" target="_blank" rel="noopener noreferrer"`), href);
+    }
   });
 });
