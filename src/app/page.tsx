@@ -4,6 +4,7 @@ import BrandMark from "@/components/landing/BrandMark";
 import HeroConversation from "@/components/landing/HeroConversation";
 import { AnnouncementBar, HeroOffer, OFFER } from "@/components/landing/LaunchOffer";
 import SiteHeader from "@/components/landing/SiteHeader";
+import LegalLinks from "@/components/landing/LegalLinks";
 import { plexArabic } from "@/components/landing/fonts";
 import { SITE_DESCRIPTION, SITE_NAME, SITE_TITLE } from "@/components/landing/seo";
 import { WHATSAPP_DISPLAY, WHATSAPP_URL } from "@/components/landing/tokens";
@@ -339,6 +340,7 @@ export default function HomePage() {
             <BrandMark size={26} />
             <span className="font-semibold text-[#04251C]">رَدّك</span>
           </div>
+          <LegalLinks />
           <p>
             © {new Date().getFullYear()} رَدّك — <span dir="ltr">raddak.app</span>
           </p>

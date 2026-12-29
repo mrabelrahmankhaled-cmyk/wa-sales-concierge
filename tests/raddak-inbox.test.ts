@@ -1610,6 +1610,7 @@ describe("17. Technical SEO: robots.ts, sitemap.ts, icon.tsx & opengraph-image.t
         { url: "https://raddak.app/demo/demo-clinic", priority: 0.5 },
         { url: "https://raddak.app/demo/demo-jewelry", priority: 0.5 },
         { url: "https://raddak.app/privacy", priority: 0.3 },
+        { url: "https://raddak.app/terms", priority: 0.3 },
       ]
     );
     assert.ok(!entries.some((e) => e.url.includes("/inbox") || e.url.includes("/api")));
@@ -1657,6 +1658,7 @@ describe("17. Technical SEO: robots.ts, sitemap.ts, icon.tsx & opengraph-image.t
       ["/", fromSource("src/app/page.tsx")],
       ["/onboard", fromSource("src/app/onboard/page.tsx")],
       ["/privacy", fromSource("src/app/privacy/page.tsx")],
+      ["/terms", fromSource("src/app/terms/page.tsx")],
     ];
     for (const slug of ["raddak-sales", "demo-clinic", "demo-jewelry"]) {
       const meta = await demoMeta(slug);

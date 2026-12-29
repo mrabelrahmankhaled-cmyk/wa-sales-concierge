@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import BrandMark from "@/components/landing/BrandMark";
+import LegalLinks from "@/components/landing/LegalLinks";
 import { plexArabic } from "@/components/landing/fonts";
 import { SITE_NAME } from "@/components/landing/seo";
 import { WHATSAPP_DISPLAY, WHATSAPP_URL } from "@/components/landing/tokens";
@@ -207,6 +208,7 @@ export default function PrivacyPage() {
             <BrandMark size={22} />
             <span className="font-semibold text-[#04251C]">رَدّك</span>
           </div>
+          <LegalLinks />
           <p>
             © {new Date().getFullYear()} رَدّك — <span dir="ltr">raddak.app</span>
           </p>
