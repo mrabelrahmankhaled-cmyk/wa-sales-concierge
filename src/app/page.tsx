@@ -5,7 +5,7 @@ import HeroConversation from "@/components/landing/HeroConversation";
 import { AnnouncementBar, HeroOffer, OFFER } from "@/components/landing/LaunchOffer";
 import SiteHeader from "@/components/landing/SiteHeader";
 import { plexArabic } from "@/components/landing/fonts";
-import { SITE_DESCRIPTION, SITE_TITLE } from "@/components/landing/seo";
+import { SITE_DESCRIPTION, SITE_NAME, SITE_TITLE } from "@/components/landing/seo";
 import { WHATSAPP_DISPLAY, WHATSAPP_URL } from "@/components/landing/tokens";
 
 const TITLE = SITE_TITLE;
@@ -17,11 +17,13 @@ const JSON_LD = {
     {
       "@type": "Organization",
       "@id": "https://raddak.app/#organization",
-      name: "رَدّك | Raddak",
+      name: SITE_NAME,
+      alternateName: "Raddak",
       url: "https://raddak.app",
-      logo: "https://raddak.app/icon",
+      logo: { "@type": "ImageObject", url: "https://raddak.app/icon", width: 192, height: 192 },
       description: DESCRIPTION,
-      areaServed: { "@type": "Country", name: "Saudi Arabia" },
+      email: "raddaksa@gmail.com",
+      areaServed: "SA",
       contactPoint: {
         "@type": "ContactPoint",
         telephone: "+966-59-414-9566",
@@ -34,7 +36,8 @@ const JSON_LD = {
       "@type": "WebSite",
       "@id": "https://raddak.app/#website",
       url: "https://raddak.app",
-      name: "رَدّك | Raddak",
+      name: SITE_NAME,
+      alternateName: ["Raddak", "ردك", "raddak.app"],
       inLanguage: "ar-SA",
       publisher: { "@id": "https://raddak.app/#organization" },
     },
@@ -45,7 +48,7 @@ const JSON_LD = {
       applicationCategory: "BusinessApplication",
       applicationSubCategory: "WhatsApp customer service and sales automation (B2B SaaS)",
       audience: { "@type": "BusinessAudience", audienceType: "الأنشطة التجارية" },
-      operatingSystem: "Web, WhatsApp Cloud API",
+      operatingSystem: "Web / WhatsApp",
       inLanguage: "ar-SA",
       description: DESCRIPTION,
       provider: { "@id": "https://raddak.app/#organization" },
@@ -53,6 +56,14 @@ const JSON_LD = {
         "@type": "Offer",
         price: "490",
         priceCurrency: "SAR",
+        priceSpecification: {
+          "@type": "UnitPriceSpecification",
+          price: "490",
+          priceCurrency: "SAR",
+          unitCode: "MON",
+          billingIncrement: 1,
+        },
+        areaServed: "SA",
         availability: "https://schema.org/InStock",
         url: "https://raddak.app/onboard",
       },
@@ -69,7 +80,7 @@ export const metadata: Metadata = {
     title: TITLE,
     description: DESCRIPTION,
     url: "/",
-    siteName: "رَدّك | Raddak",
+    siteName: SITE_NAME,
     locale: "ar_SA",
     type: "website",
     images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: TITLE }],
@@ -118,7 +129,8 @@ const STEPS = [
 
 const WHY_RADDAK = [
   {
-    title: "ربط واتساب الرسمي من ميتا (Meta Cloud API)",
+    title: "ربط واتساب الرسمي من ميتا",
+    latinNote: "(Meta Cloud API)",
     body: "أمان واستقرار لرقم نشاطك التجاري بالطريقة المعتمدة رسمياً.",
   },
   {
@@ -242,7 +254,17 @@ export default function HomePage() {
             <ul className="divide-y divide-[#E3EAE7] border-y border-[#E3EAE7]">
               {WHY_RADDAK.map((point) => (
                 <li key={point.title} className="grid gap-2 py-6 md:grid-cols-[1fr_1.5fr] md:gap-8">
-                  <h3 className="text-lg font-semibold leading-snug text-[#063B2C]">{point.title}</h3>
+                  <h3 className="text-lg font-semibold leading-snug text-[#063B2C]">
+                    {point.title}
+                    {point.latinNote && (
+                      <>
+                        {" "}
+                        <span dir="ltr" className="inline-block whitespace-nowrap">
+                          {point.latinNote}
+                        </span>
+                      </>
+                    )}
+                  </h3>
                   <p className="text-base leading-[1.9] text-[#4D615A]">{point.body}</p>
                 </li>
               ))}

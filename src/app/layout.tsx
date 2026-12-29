@@ -1,15 +1,14 @@
 import { Analytics } from "@vercel/analytics/next";
 import type { Metadata } from "next";
 import TrackingScripts from "@/components/TrackingScripts";
-import { SITE_DESCRIPTION, SITE_TITLE } from "@/components/landing/seo";
+import { SITE_DESCRIPTION, SITE_NAME, SITE_TITLE } from "@/components/landing/seo";
 import "./globals.css";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://raddak.app"),
   title: SITE_TITLE,
   description: SITE_DESCRIPTION,
-  applicationName: "رَدّك",
-  alternates: { canonical: "/" },
+  applicationName: SITE_NAME,
   verification: {
     google: "7X-4GDfykVxQOhfg_dZx8Qs7MSaaBwVsfWSeWxwjx7k",
     other: {
@@ -20,7 +19,7 @@ export const metadata: Metadata = {
     title: SITE_TITLE,
     description: SITE_DESCRIPTION,
     url: "https://raddak.app",
-    siteName: "رَدّك | Raddak",
+    siteName: SITE_NAME,
     locale: "ar_SA",
     type: "website",
     images: [

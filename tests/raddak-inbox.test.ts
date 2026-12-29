@@ -1607,6 +1607,8 @@ describe("17. Technical SEO: robots.ts, sitemap.ts, icon.tsx & opengraph-image.t
         { url: "https://raddak.app", priority: 1.0 },
         { url: "https://raddak.app/onboard", priority: 0.9 },
         { url: "https://raddak.app/demo/raddak-sales", priority: 0.8 },
+        { url: "https://raddak.app/demo/demo-clinic", priority: 0.5 },
+        { url: "https://raddak.app/demo/demo-jewelry", priority: 0.5 },
         { url: "https://raddak.app/privacy", priority: 0.3 },
       ]
     );
@@ -1630,6 +1632,49 @@ describe("17. Technical SEO: robots.ts, sitemap.ts, icon.tsx & opengraph-image.t
     await assertValidPngResponse(icon(), "icon.tsx");
     await assertValidPngResponse(appleIcon(), "apple-icon.tsx");
     await assertValidPngResponse(opengraphImage(), "opengraph-image.tsx");
+
+    const ico = fs.readFileSync(path.join(process.cwd(), "src/app/favicon.ico"));
+    assert.deepEqual([...ico.subarray(0, 4)], [0, 0, 1, 0], "favicon.ico header");
+    assert.equal(ico[6], 48, "favicon.ico leads with a 48px image");
+  });
+
+  it("gives every indexable page a unique title, a full-length description and its own canonical", async () => {
+    const demo = await import("../src/app/demo/[slug]/page");
+    const { SITE_DESCRIPTION, SITE_NAME, SITE_TITLE } = await import("../src/components/landing/seo");
+    // Pages that load next/font cannot be imported outside Next, so their metadata is read from source.
+    const fromSource = (file: string): import("next").Metadata => {
+      const src = fs.readFileSync(path.join(process.cwd(), file), "utf8");
+      assert.ok(src.includes("siteName: SITE_NAME"), file);
+      return {
+        title: /const TITLE =\s*"([^"]+)"/.exec(src)?.[1] ?? SITE_TITLE,
+        description: /const DESCRIPTION =\s*"([^"]+)"/.exec(src)?.[1] ?? SITE_DESCRIPTION,
+        alternates: { canonical: /canonical: "([^"]+)"/.exec(src)?.[1] },
+        openGraph: { siteName: SITE_NAME },
+      };
+    };
+    const demoMeta = (slug: string) => demo.generateMetadata({ params: Promise.resolve({ slug }) });
+    const pages: Array<[string, import("next").Metadata]> = [
+      ["/", fromSource("src/app/page.tsx")],
+      ["/onboard", fromSource("src/app/onboard/page.tsx")],
+      ["/privacy", fromSource("src/app/privacy/page.tsx")],
+    ];
+    for (const slug of ["raddak-sales", "demo-clinic", "demo-jewelry"]) {
+      const meta = await demoMeta(slug);
+      assert.deepEqual(meta.robots, { index: true, follow: true });
+      pages.push([`/demo/${slug}`, meta]);
+    }
+    assert.equal(new Set(pages.map(([, m]) => m.title)).size, pages.length);
+    for (const [url, meta] of pages) {
+      const title = String(meta.title);
+      const length = String(meta.description).length;
+      assert.ok(title.length <= 60, `${url} title is ${title.length}`);
+      assert.ok(length >= 135 && length <= 160, `${url} description is ${length}`);
+      assert.equal(meta.alternates?.canonical, url);
+      assert.equal(meta.openGraph?.siteName, "رَدّك");
+    }
+    for (const slug of ["darlena", "nwr-lltjmyl-walasnan-ryad", "no-such-store"]) {
+      assert.deepEqual((await demoMeta(slug)).robots, { index: false, follow: false }, slug);
+    }
   });
 });
 

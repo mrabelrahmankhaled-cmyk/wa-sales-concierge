@@ -43,7 +43,7 @@ export async function generateMetadata({
     };
   } catch {
     return {
-      title: "صندوق استقبال العيادة | رَدّك",
+      title: "صندوق المحادثات | رَدّك",
       robots: { index: false, follow: false },
     };
   }

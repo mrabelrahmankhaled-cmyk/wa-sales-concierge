@@ -1,11 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import ClinicOnboardingForm from "@/components/ClinicOnboardingForm";
 import { plexArabic } from "@/components/landing/fonts";
+import { SITE_NAME } from "@/components/landing/seo";
 import { DEFAULT_RADDAK_META_ADMIN_EMAIL } from "@/lib/clinicOnboarding";
 
 const TITLE = "استمارة تفعيل نشاطك والتجربة المجانية | رَدّك";
 const DESCRIPTION =
-  "سجّل بيانات نشاطك التجاري (المنتجات أو الخدمات والأسعار) لتجهيز نسخة تجريبية مجانية حية من موظف واتساب الذكي رَدّك خلال 24 ساعة: متاجر، مطاعم، صالونات، عيادات وأي نشاط على واتساب.";
+  "سجّل بيانات نشاطك وأسعارك ونجهّز لك خلال 24 ساعة تجربة مجانية لموظف واتساب الذكي، مع ربط واتساب ميتا الرسمي للمتاجر والمطاعم والعيادات والصالونات.";
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -16,7 +17,7 @@ export const metadata: Metadata = {
     title: TITLE,
     description: DESCRIPTION,
     url: "/onboard",
-    siteName: "رَدّك | Raddak",
+    siteName: SITE_NAME,
     locale: "ar_SA",
     type: "website",
     images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: TITLE }],

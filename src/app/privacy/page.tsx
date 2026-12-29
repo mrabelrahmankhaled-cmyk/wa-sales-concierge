@@ -2,20 +2,23 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import BrandMark from "@/components/landing/BrandMark";
 import { plexArabic } from "@/components/landing/fonts";
+import { SITE_NAME } from "@/components/landing/seo";
 import { WHATSAPP_DISPLAY, WHATSAPP_URL } from "@/components/landing/tokens";
 
+const TITLE = "سياسة الخصوصية وحماية البيانات | رَدّك";
+const DESCRIPTION =
+  "كيف تجمع منصة رَدّك بيانات محادثات واتساب وتستخدمها وتحميها، وكيف تطلب حذف بياناتك. تنطبق على الأنشطة التجارية في السعودية وعملائها على واتساب.";
+
 export const metadata: Metadata = {
-  title: "سياسة الخصوصية وحماية البيانات | رَدّك",
-  description:
-    "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لأتمتة خدمة العملاء والمبيعات عبر واتساب للأنشطة التجارية في السعودية.",
+  title: TITLE,
+  description: DESCRIPTION,
   alternates: { canonical: "/privacy" },
   robots: { index: true, follow: true },
   openGraph: {
-    title: "سياسة الخصوصية وحماية البيانات | رَدّك",
-    description:
-      "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لأتمتة خدمة العملاء والمبيعات عبر واتساب للأنشطة التجارية في السعودية.",
+    title: TITLE,
+    description: DESCRIPTION,
     url: "/privacy",
-    siteName: "رَدّك | Raddak",
+    siteName: SITE_NAME,
     locale: "ar_SA",
     type: "website",
     images: [
@@ -23,15 +26,14 @@ export const metadata: Metadata = {
         url: "/opengraph-image",
         width: 1200,
         height: 630,
-        alt: "سياسة الخصوصية وحماية البيانات | رَدّك",
+        alt: TITLE,
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "سياسة الخصوصية وحماية البيانات | رَدّك",
-    description:
-      "سياسة الخصوصية وحماية البيانات وتعليمات حذف البيانات لمنصة رَدّك (raddak.app) لأتمتة خدمة العملاء والمبيعات عبر واتساب للأنشطة التجارية في السعودية.",
+    title: TITLE,
+    description: DESCRIPTION,
     images: ["/opengraph-image"],
   },
 };

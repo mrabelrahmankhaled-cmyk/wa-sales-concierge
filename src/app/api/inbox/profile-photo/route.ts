@@ -7,7 +7,7 @@ import { logSafe, safeErrorCode } from "@/lib/safeLog";
 export const dynamic = "force-dynamic";
 
 const DEFAULT_META_APP_ID = "29685091611122970";
-const DEFAULT_ABOUT = "مساعد الحجز والرد الذكي للعيادات على واتساب 24/7 — raddak.app";
+const DEFAULT_ABOUT = "مساعد واتساب الذكي للأنشطة التجارية: ردود وطلبات وحجوزات 24/7 — raddak.app";
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const authError = requireInboxAuth(request);

@@ -178,6 +178,11 @@ export function presentClinicService(
   return out;
 }
 
+/** Raddak's own demo pages. Client previews under /demo/<slug> stay out of search engines. */
+export function isPublicDemoSlug(slug: string): boolean {
+  return slug === "raddak-sales" || slug.startsWith("demo-");
+}
+
 /** Demo tenants never persist or log booking PII. */
 export function isDemoStore(config: Pick<StoreConfig, "isDemo" | "slug">): boolean {
   return config.isDemo === true || config.slug.toLowerCase().startsWith("demo-");

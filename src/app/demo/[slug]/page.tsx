@@ -1,8 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { notFound } from "next/navigation";
 import WhatsAppSimulator from "@/components/WhatsAppSimulator";
+import { SITE_NAME } from "@/components/landing/seo";
 import { isGeminiConfigured } from "@/lib/agent";
-import { getGeneralBusinessType, isClinicStore, isPlaceholderPhone, loadStore, StoreNotFoundError } from "@/lib/store";
+import { getGeneralBusinessType, isClinicStore, isPlaceholderPhone, isPublicDemoSlug, loadStore, StoreNotFoundError } from "@/lib/store";
 import type { LoadedStore } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -26,15 +27,24 @@ export async function generateMetadata({
     const clinic = isClinicStore(store.config);
     const isRaddakSales = slug === "raddak-sales";
     const general = getGeneralBusinessType(store.config) !== null;
+    const isPublicDemo = isPublicDemoSlug(slug);
     const title = isRaddakSales
-      ? "تجربة مساعد رَدّك الذكي لنشاطك التجاري على واتساب | رَدّك"
+      ? "جرّب مساعد واتساب الذكي لنشاطك التجاري | رَدّك"
+      : isPublicDemo
+        ? clinic
+          ? "تجربة حجز مواعيد العيادات عبر واتساب | رَدّك"
+          : "تجربة الرد التلقائي للمتاجر على واتساب | رَدّك"
       : general
         ? `تجربة المساعد الذكي — ${storeName} | رَدّك`
       : clinic
         ? `تجربة موظف الحجوزات الذكي — ${storeName} | رَدّك`
         : `تجربة المساعد الذكي — ${storeName}`;
     const description = isRaddakSales
-      ? "تحدث مباشرة مع مساعد رَدّك الذكي وتعرّف على عرض الإطلاق (490 ريال/شهرياً) والنسخة التجريبية المجانية لنشاطك التجاري خلال 24 ساعة."
+      ? "جرّب الرد التلقائي على واتساب بالذكاء الاصطناعي: تحدّث مع مساعد رَدّك باللهجة السعودية، واعرف سعر الاشتراك والتجربة المجانية لنشاطك التجاري في السعودية."
+      : isPublicDemo
+        ? clinic
+          ? "تجربة حية ببيانات افتراضية: اسأل عن الأسعار والفروع واطلب موعداً، وشاهد كيف يستقبل مساعد رَدّك حجوزات العيادات في السعودية على واتساب على مدار الساعة."
+          : "تجربة حية ببيانات افتراضية: اسأل عن الأسعار وتوفر المنتجات، وشاهد كيف يرد مساعد رَدّك الذكي على عملاء المتاجر في السعودية عبر واتساب على مدار الساعة."
       : general
         ? `جرّبوا المساعد الذكي لـ ${storeName} على واتساب: رد فوري باللهجة السعودية من القائمة المعتمدة واستقبال طلبات العملاء 24 ساعة.`
       : clinic
@@ -47,12 +57,12 @@ export async function generateMetadata({
       title,
       description,
       alternates: { canonical: canonicalPath },
-      robots: isRaddakSales ? { index: true, follow: true } : { index: false, follow: false },
+      robots: isPublicDemo ? { index: true, follow: true } : { index: false, follow: false },
       openGraph: {
         title,
         description,
         url: canonicalPath,
-        siteName: "رَدّك | Raddak",
+        siteName: SITE_NAME,
         locale: "ar_SA",
         type: "website",
         images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: title }],
@@ -67,9 +77,10 @@ export async function generateMetadata({
   } catch (error) {
     if (error instanceof StoreNotFoundError) {
       return {
-        title: "تجربة المساعد الذكي لمتاجر الذهب والمجوهرات",
+        title: "تجربة المساعد الذكي على واتساب | رَدّك",
         description:
-          "جرّب مستشار المبيعات الذكي المخصص لمتاجر سلة وزد: رد فوري على الأسعار وتوفر القطع وتابي وتمارا وروابط الشراء المباشرة.",
+          "مساعد واتساب ذكي للأنشطة التجارية في السعودية: رد فوري واستقبال الطلبات والحجوزات.",
+        robots: { index: false, follow: false },
       };
     }
     throw error;
