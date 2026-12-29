@@ -116,6 +116,25 @@ const STEPS = [
   },
 ];
 
+const WHY_RADDAK = [
+  {
+    title: "ربط واتساب الرسمي من ميتا (Meta Cloud API)",
+    body: "أمان واستقرار لرقم نشاطك التجاري بالطريقة المعتمدة رسمياً.",
+  },
+  {
+    title: "تجهيز وتحديث كامل عنك",
+    body: "نجهّز المساعد ببيانات نشاطك وأسعارك ونحدّث عروضك مستقبلاً عنك، بدون ما تضيع وقتك في تدريب بوتات أو لوحات معقدة.",
+  },
+  {
+    title: "تجربة حية قبل الدفع",
+    body: "نجهّز لك نسخة تجريبية ببيانات نشاطك الحقيقية تختبرها بنفسك قبل ما تدفع ريال واحد.",
+  },
+  {
+    title: "لهجة سعودية طبيعية، وطلبات وحجوزات 24/7",
+    body: "يرد كموظف سعودي محترف، ويحوّل لك الطلبات والحجوزات مرتّبة.",
+  },
+];
+
 const btnPrimary =
   "inline-flex items-center justify-center rounded-md bg-[#063B2C] px-6 py-3.5 text-[15px] font-semibold text-white transition-colors hover:bg-[#04251C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#063B2C]";
 const btnSecondary =
@@ -213,6 +232,21 @@ export default function HomePage() {
                 </li>
               ))}
             </ol>
+          </div>
+        </section>
+
+        {/* ── Why Raddak ─────────────────────────────────────── */}
+        <section id="why-raddak" className="scroll-mt-28 border-t border-[#E3EAE7] bg-[#F6F8F7] md:scroll-mt-20">
+          <div className="mx-auto grid max-w-6xl gap-10 px-5 py-20 sm:px-8 lg:grid-cols-[1fr_2fr] lg:gap-16 lg:py-24">
+            <h2 className="text-3xl font-bold leading-snug sm:text-[2.1rem]">لماذا رَدّك؟</h2>
+            <ul className="divide-y divide-[#E3EAE7] border-y border-[#E3EAE7]">
+              {WHY_RADDAK.map((point) => (
+                <li key={point.title} className="grid gap-2 py-6 md:grid-cols-[1fr_1.5fr] md:gap-8">
+                  <h3 className="text-lg font-semibold leading-snug text-[#063B2C]">{point.title}</h3>
+                  <p className="text-base leading-[1.9] text-[#4D615A]">{point.body}</p>
+                </li>
+              ))}
+            </ul>
           </div>
         </section>
 

@@ -2291,6 +2291,27 @@ describe("22. Public Marketing Pages Match the General-Business Message", () => 
     }
   });
 
+  it("explains why Raddak in four points and answers price objections without naming competitors", () => {
+    const page = read("src/app/page.tsx");
+    const why = page.slice(page.indexOf("const WHY_RADDAK"), page.indexOf("const btnPrimary"));
+    assert.equal(why.match(/title:/g)?.length, 4);
+    for (const fact of ["Meta Cloud API", "تجهيز وتحديث كامل عنك", "تجربة حية قبل الدفع", "لهجة سعودية طبيعية"]) {
+      assert.ok(why.includes(fact), fact);
+    }
+    assert.ok(page.includes("لماذا رَدّك؟"));
+
+    const prompt = buildSystemPrompt(loadStore("raddak-sales"));
+    const start = prompt.indexOf("الرد على اعتراض السعر");
+    const objection = prompt.slice(start, prompt.indexOf("ترتيب التأهيل التدريجي", start));
+    for (const rule of [
+      "ليه أغلى من غيركم؟", "خدمة مُدارة بالكامل", "الربط الرسمي عبر واجهة ميتا", "قبل أي دفع",
+      "https://raddak.app/onboard", "يُمنع ذكر اسم أي منافس", "لا تستدعِ له close_off_topic_conversation أبداً",
+    ]) {
+      assert.ok(start > 0 && objection.includes(rule), rule);
+    }
+    assert.doesNotMatch(why + objection, /raddak\.com|radk|API Club|QR|باركود/i);
+  });
+
   it("describes a B2B SaaS with the approved launch offer", () => {
     const page = read("src/app/page.tsx");
     assert.ok(page.includes('applicationCategory: "BusinessApplication"'));
