@@ -2,7 +2,14 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import BrandMark from "@/components/landing/BrandMark";
-import type { InboxConversation, InboxMessage, InboxStorageMode, PausedReason } from "@/lib/inbox-store";
+import {
+  formatDeliveryErrorHint,
+  type InboxConversation,
+  type InboxMessage,
+  type InboxStorageMode,
+  type MessageDeliveryStatus,
+  type PausedReason,
+} from "@/lib/inbox-store";
 import type { StoredOnboardingRecord } from "@/lib/onboarding-pipeline";
 import { isRegisteredOrderText } from "@/lib/orderText";
 
@@ -10,6 +17,78 @@ function OrderBadge() {
   return (
     <span className="rounded-full bg-[#C9A44C] text-[#04251C] px-2 py-0.5 text-[10px] font-bold whitespace-nowrap">
       🛒 طلب مسجّل
+    </span>
+  );
+}
+
+function DeliveryStatusIndicator({
+  status,
+  errorCode,
+  errorMessage,
+  compact = false,
+}: {
+  status?: MessageDeliveryStatus;
+  errorCode?: string;
+  errorMessage?: string;
+  compact?: boolean;
+}) {
+  if (!status) return null;
+
+  if (status === "sent") {
+    return (
+      <span
+        title="تم الإرسال"
+        aria-label="تم الإرسال"
+        dir="ltr"
+        className="inline-flex items-center text-[11px] font-semibold text-slate-400 select-none leading-none shrink-0"
+      >
+        ✓
+      </span>
+    );
+  }
+  if (status === "delivered") {
+    return (
+      <span
+        title="تم التسليم"
+        aria-label="تم التسليم"
+        dir="ltr"
+        className="inline-flex items-center text-[11px] font-semibold tracking-[-0.18em] pr-0.5 text-slate-400 select-none leading-none shrink-0"
+      >
+        ✓✓
+      </span>
+    );
+  }
+  if (status === "read") {
+    return (
+      <span
+        title="تمت القراءة"
+        aria-label="تمت القراءة"
+        dir="ltr"
+        className="inline-flex items-center text-[11px] font-bold tracking-[-0.18em] pr-0.5 text-[#34B7F1] select-none leading-none shrink-0"
+      >
+        ✓✓
+      </span>
+    );
+  }
+
+  const hint = formatDeliveryErrorHint(errorCode, errorMessage);
+  if (compact) {
+    return (
+      <span
+        title={`فشل الإرسال — ${hint}`}
+        aria-label="فشل الإرسال"
+        className="inline-flex items-center text-[11px] text-red-600 shrink-0"
+      >
+        ⚠️
+      </span>
+    );
+  }
+  return (
+    <span
+      title={errorMessage || hint}
+      className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700"
+    >
+      ⚠️ فشل الإرسال ({hint})
     </span>
   );
 }
@@ -1380,7 +1459,17 @@ export default function InboxClient({
                       </span>
                     </div>
 
-                    <p className="text-xs text-[#4D615A] truncate">{conv.lastMessageText || "—"}</p>
+                    <div className="flex items-center gap-1 min-w-0">
+                      {(conv.lastMessageSender === "ai" || conv.lastMessageSender === "human") && (
+                        <DeliveryStatusIndicator
+                          status={conv.lastMessageDeliveryStatus}
+                          compact
+                        />
+                      )}
+                      <p className="text-xs text-[#4D615A] truncate flex-1">
+                        {conv.lastMessageText || "—"}
+                      </p>
+                    </div>
 
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       <span
@@ -1689,7 +1778,16 @@ export default function InboxClient({
                             ) : (
                               <span />
                             )}
-                            <span>{formatTimeRiyadh(msg.timestamp)}</span>
+                            <span className="inline-flex items-center gap-1">
+                              <span>{formatTimeRiyadh(msg.timestamp)}</span>
+                              {!isCustomer && (
+                                <DeliveryStatusIndicator
+                                  status={msg.deliveryStatus}
+                                  errorCode={msg.deliveryErrorCode}
+                                  errorMessage={msg.deliveryErrorMessage}
+                                />
+                              )}
+                            </span>
                           </div>
                         </div>
                       </div>

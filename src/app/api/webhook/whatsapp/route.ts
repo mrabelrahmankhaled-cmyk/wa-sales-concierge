@@ -4,6 +4,7 @@ import { logSafe } from "@/lib/safeLog";
 import {
   extractWhatsAppMessageEchoes,
   extractWhatsAppMessages,
+  extractWhatsAppStatuses,
   getWebhookDefaultDependencies,
   handleWhatsAppWebhookPost,
   WhatsAppWebhookPayloadSchema,
@@ -91,7 +92,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   const eventCount =
     extractWhatsAppMessages(parsed.data).length +
-    extractWhatsAppMessageEchoes(parsed.data).length;
+    extractWhatsAppMessageEchoes(parsed.data).length +
+    extractWhatsAppStatuses(parsed.data).length;
   if (eventCount > 0) {
     const verifiedSecret = check.secret;
     const baseDeps = getWebhookDefaultDependencies();

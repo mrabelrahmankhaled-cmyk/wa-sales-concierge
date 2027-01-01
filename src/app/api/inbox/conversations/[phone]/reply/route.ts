@@ -7,7 +7,7 @@ import {
   recordOutboundMessage,
 } from "@/lib/inbox-store";
 import { loadStore } from "@/lib/store";
-import { sendWhatsAppTextMessage } from "@/lib/whatsapp-webhook";
+import { getWebhookDefaultDependencies, sendWhatsAppTextMessage } from "@/lib/whatsapp-webhook";
 import { resolveAccessTokenForSlug } from "@/lib/whatsappTenants";
 
 function safeStorePhoneNumberId(slug: string): string | undefined {
@@ -57,7 +57,11 @@ export async function POST(
     );
   }
 
-  const scopedOpts = { storeSlug: auth.scopeSlug };
+  const redisFetchImpl = getWebhookDefaultDependencies()?.redisFetchImpl;
+  const scopedOpts = {
+    storeSlug: auth.scopeSlug,
+    ...(redisFetchImpl ? { fetchImpl: redisFetchImpl } : {}),
+  };
   const existing = await getInboxConversation(phone, scopedOpts);
   const storeSlug = auth.scopeSlug;
   const phoneNumberId = existing?.phoneNumberId || safeStorePhoneNumberId(storeSlug);

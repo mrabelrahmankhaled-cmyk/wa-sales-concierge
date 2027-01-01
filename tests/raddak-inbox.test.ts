@@ -29,27 +29,40 @@ import {
 import {
   claimWaMessageId,
   deleteInboxConversation,
+  formatDeliveryErrorHint,
   getInboxConversation,
   getInboxMessages,
   getInboxStorageMode,
   listInboxConversations,
+  lookupWamidRecord,
   MAX_MESSAGES_PER_CONVERSATION,
   normalizeWhatsAppPhone,
   recordInboundMessage,
   recordOutboundMessage,
   resetInboxMemoryStore,
   WA_DEDUP_TTL_SECONDS,
+  WA_WAMID_INDEX_TTL_SECONDS,
 } from "../src/lib/inbox-store";
 import { loadStore, searchProducts } from "../src/lib/store";
 import { getMetaActivationChecklist, parseClinicOnboardingInput } from "../src/lib/clinicOnboarding";
 import { isMetaPixelAllowedPath } from "../src/components/TrackingScripts";
 import {
+  extractWhatsAppStatuses,
   handleWhatsAppWebhookPost,
   resetWebhookDeduplication,
   sendWhatsAppTextMessage,
   setWebhookTestDependencies,
 } from "../src/lib/whatsapp-webhook";
 import { POST as webhookPOST } from "../src/app/api/webhook/whatsapp/route";
+import { POST as chatPOST } from "../src/app/api/chat/route";
+import {
+  isBotOrPreviewRequest,
+  notifyDemoChatTelegramAlert,
+  notifyDemoVisitTelegramAlert,
+  parseVercelGeo,
+  resetDemoAlertsMemory,
+  setDemoAlertsTestOptions,
+} from "../src/lib/demo-alerts";
 import { resolveTenantSlug } from "../src/lib/whatsappTenants";
 import { signMetaPayload } from "../src/lib/whatsappSecurity";
 import { flushBackgroundTasks } from "../src/lib/backgroundTasks";
@@ -2372,5 +2385,407 @@ describe("22. Public Marketing Pages Match the General-Business Message", () => 
     for (const href of ["/terms", "/privacy"]) {
       assert.ok(form.includes(`href="${href}" target="_blank" rel="noopener noreferrer"`), href);
     }
+  });
+});
+
+describe("23. WhatsApp Delivery & Read Receipts (wamid Index, Monotonic Statuses & 131047 Errors)", () => {
+  const env = process.env as Record<string, string | undefined>;
+  let savedEnv: Record<string, string | undefined> = {};
+  const PHONE_ID = "555111222333";
+  const SYNTHETIC_PHONE = "966500000101";
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, env[k]]));
+    for (const k of ENV_KEYS) if (k !== "NODE_ENV") delete env[k];
+    env.WHATSAPP_PHONE_NUMBER_ID = PHONE_ID;
+    env.WHATSAPP_ACCESS_TOKEN = "meta-test-token";
+    env.WHATSAPP_APP_SECRET = "test-app-secret";
+    env.DEFAULT_STORE_SLUG = "raddak-sales";
+    env.INBOX_PASSWORD = "ReceiptTestPassword!1";
+    env.UPSTASH_REDIS_REST_URL = "https://redis.mock.local";
+    env.UPSTASH_REDIS_REST_TOKEN = "mock-redis-token";
+    resetWebhookDeduplication();
+    clearSessionHistory();
+    resetModelCooldowns();
+  });
+
+  afterEach(() => {
+    setWebhookTestDependencies(undefined);
+    for (const k of ENV_KEYS) {
+      if (savedEnv[k] === undefined) delete env[k];
+      else env[k] = savedEnv[k];
+    }
+  });
+
+  function statusWebhookPayload(statusEntry: Record<string, unknown>, phoneNumberId = PHONE_ID) {
+    return {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "WABA_1",
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messaging_product: "whatsapp",
+                metadata: { phone_number_id: phoneNumberId },
+                statuses: [statusEntry],
+              },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  it("indexes outbound AI & human wamids with 30d TTL, transitions sent->delivered->read via webhook, protects out-of-order updates, handles 131047 failed & unknown wamid", async () => {
+    const redis = createMockRedis();
+    let outboundSeq = 0;
+    const mockGraphFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ messages: [{ id: `wamid.OUT_${++outboundSeq}` }] }), {
+        status: 200,
+      });
+
+    setWebhookTestDependencies({
+      fetchImpl: mockGraphFetch,
+      redisFetchImpl: redis.fetchImpl,
+      aiClient: {
+        models: {
+          async generateContent() {
+            return { text: "يا هلا بك! هذا رد آلي." };
+          },
+        },
+      },
+    });
+
+    // 1. Inbound message triggers AI outbound reply -> wamid.OUT_1 indexed with deliveryStatus: "sent"
+    await handleWhatsAppWebhookPost(
+      createMetaTextPayload({
+        phoneNumberId: PHONE_ID,
+        from: SYNTHETIC_PHONE,
+        id: "wamid.IN_RCPT_1",
+        body: "السلام عليكم",
+        name: "عميل تجريبي",
+      }),
+      {
+        fetchImpl: mockGraphFetch,
+        redisFetchImpl: redis.fetchImpl,
+        aiClient: {
+          models: {
+            async generateContent() {
+              return { text: "يا هلا بك! هذا رد آلي." };
+            },
+          },
+        },
+      }
+    );
+
+    const wamidSetCmd = redis.commands.find(
+      (cmd) => cmd[0] === "SET" && cmd[1] === "wa:wamid:wamid.OUT_1"
+    );
+    assert.ok(wamidSetCmd, "Expected Redis O(1) wamid reverse-lookup key");
+    assert.equal(wamidSetCmd[3], "EX");
+    assert.equal(wamidSetCmd[4], WA_WAMID_INDEX_TTL_SECONDS);
+
+    // Clear memory store to prove every lookup & update works purely through Redis
+    resetInboxMemoryStore();
+    const lookup1 = await lookupWamidRecord("wamid.OUT_1", { fetchImpl: redis.fetchImpl });
+    assert.equal(lookup1?.phone, SYNTHETIC_PHONE);
+    assert.equal(lookup1?.storeSlug, "raddak-sales");
+
+    let msgs = await getInboxMessages(SYNTHETIC_PHONE, { fetchImpl: redis.fetchImpl });
+    let outMsg = msgs.find((m) => m.waMessageId === "wamid.OUT_1");
+    assert.equal(outMsg?.deliveryStatus, "sent");
+
+    let conv = await getInboxConversation(SYNTHETIC_PHONE, { fetchImpl: redis.fetchImpl });
+    assert.equal(conv?.lastMessageSender, "ai");
+    assert.equal(conv?.lastMessageDeliveryStatus, "sent");
+
+    // 2. Helper to send signed POST /api/webhook/whatsapp pure statuses event
+    const postStatus = async (entry: Record<string, unknown>) => {
+      const raw = JSON.stringify(statusWebhookPayload(entry));
+      const req = new NextRequest("http://localhost/api/webhook/whatsapp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-hub-signature-256": signMetaPayload(raw, "test-app-secret"),
+        },
+        body: raw,
+      });
+      const res = await webhookPOST(req);
+      assert.equal(res.status, 200);
+      await flushBackgroundTasks();
+    };
+
+    assert.equal(
+      extractWhatsAppStatuses(
+        statusWebhookPayload({ id: "wamid.OUT_1", status: "delivered", timestamp: "1760000010" })
+      ).length,
+      1
+    );
+
+    // sent -> delivered -> read
+    await postStatus({ id: "wamid.OUT_1", status: "delivered", timestamp: "1760000010" });
+    resetInboxMemoryStore();
+    msgs = await getInboxMessages(SYNTHETIC_PHONE, { fetchImpl: redis.fetchImpl });
+    assert.equal(msgs.find((m) => m.waMessageId === "wamid.OUT_1")?.deliveryStatus, "delivered");
+    conv = await getInboxConversation(SYNTHETIC_PHONE, { fetchImpl: redis.fetchImpl });
+    assert.equal(conv?.lastMessageDeliveryStatus, "delivered");
+
+    await postStatus({ id: "wamid.OUT_1", status: "read", timestamp: "1760000020" });
+    resetInboxMemoryStore();
+    msgs = await getInboxMessages(SYNTHETIC_PHONE, { fetchImpl: redis.fetchImpl });
+    assert.equal(msgs.find((m) => m.waMessageId === "wamid.OUT_1")?.deliveryStatus, "read");
+    conv = await getInboxConversation(SYNTHETIC_PHONE, { fetchImpl: redis.fetchImpl });
+    assert.equal(conv?.lastMessageDeliveryStatus, "read");
+
+    // 3. Out-of-order protection: late `delivered` and `sent` MUST NOT downgrade `read`
+    await postStatus({ id: "wamid.OUT_1", status: "delivered", timestamp: "1760000015" });
+    await postStatus({ id: "wamid.OUT_1", status: "sent", timestamp: "1760000005" });
+    resetInboxMemoryStore();
+    msgs = await getInboxMessages(SYNTHETIC_PHONE, { fetchImpl: redis.fetchImpl });
+    assert.equal(msgs.find((m) => m.waMessageId === "wamid.OUT_1")?.deliveryStatus, "read");
+
+    // 4. Manual human reply via /api/inbox/conversations/[phone]/reply records wamid.OUT_2 -> failed 131047
+    const token = createInboxSessionToken();
+    const replyReq = new NextRequest(
+      `http://localhost/api/inbox/conversations/${SYNTHETIC_PHONE}/reply`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          cookie: `${INBOX_COOKIE_NAME}=${token}`,
+        },
+        body: JSON.stringify({ text: "رد يدوي من الصندوق" }),
+      }
+    );
+    const replyRes = await replyPOST(replyReq, {
+      params: Promise.resolve({ phone: SYNTHETIC_PHONE }),
+    });
+    assert.equal(replyRes.status, 200);
+    const replyJson = (await replyRes.json()) as {
+      message: { waMessageId?: string; deliveryStatus?: string };
+    };
+    assert.equal(replyJson.message.waMessageId, "wamid.OUT_2");
+    assert.equal(replyJson.message.deliveryStatus, "sent");
+
+    await postStatus({
+      id: "wamid.OUT_2",
+      status: "failed",
+      timestamp: "1760000030",
+      errors: [
+        {
+          code: 131047,
+          title: "Re-engagement message",
+          error_data: { details: "Message failed to send because more than 24 hours have passed" },
+        },
+      ],
+    });
+    resetInboxMemoryStore();
+    msgs = await getInboxMessages(SYNTHETIC_PHONE, { fetchImpl: redis.fetchImpl });
+    const failedMsg = msgs.find((m) => m.waMessageId === "wamid.OUT_2");
+    assert.equal(failedMsg?.deliveryStatus, "failed");
+    assert.equal(failedMsg?.deliveryErrorCode, "131047");
+    assert.ok(failedMsg?.deliveryErrorMessage?.includes("24 hours"));
+    assert.equal(formatDeliveryErrorHint("131047"), "انتهت نافذة الـ 24 ساعة");
+
+    conv = await getInboxConversation(SYNTHETIC_PHONE, { fetchImpl: redis.fetchImpl });
+    assert.equal(conv?.lastMessageDeliveryStatus, "failed");
+
+    // 5. Unknown wamid returns 200 OK gracefully with zero errors
+    const unknownRes = await handleWhatsAppWebhookPost(
+      statusWebhookPayload({ id: "wamid.UNKNOWN_OLD_MSG", status: "read", timestamp: "1760000040" }),
+      { redisFetchImpl: redis.fetchImpl }
+    );
+    assert.equal(unknownRes.statusUpdates, 0);
+    assert.equal(unknownRes.processed, 0);
+  });
+});
+
+describe("24. Live Demo Telegram Alerts (Visit & /api/chat, Geo Flags, Bot Filter & 30-Min Dedup)", () => {
+  const env = process.env as Record<string, string | undefined>;
+  let savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, env[k]]));
+    for (const k of ENV_KEYS) if (k !== "NODE_ENV") delete env[k];
+    env.TELEGRAM_BOT_TOKEN = "demo-tg-token";
+    env.TELEGRAM_CHAT_ID = "999001";
+    env.NEXT_PUBLIC_APP_URL = "https://raddak.app";
+    env.UPSTASH_REDIS_REST_URL = "https://redis.mock.local";
+    env.UPSTASH_REDIS_REST_TOKEN = "mock-redis-token";
+    resetDemoAlertsMemory();
+    clearSessionHistory();
+    resetModelCooldowns();
+  });
+
+  afterEach(() => {
+    setDemoAlertsTestOptions(undefined);
+    for (const k of ENV_KEYS) {
+      if (savedEnv[k] === undefined) delete env[k];
+      else env[k] = savedEnv[k];
+    }
+  });
+
+  it("parses Vercel geo headers with flags, filters bots/WhatsApp previews, deduplicates visits for 30m, and keeps /api/chat non-blocking", async () => {
+    const geoSa = parseVercelGeo(
+      new Headers({ "x-vercel-ip-country": "SA", "x-vercel-ip-city": "Al%20Khobar" })
+    );
+    assert.equal(geoSa.formatted, "🇸🇦 السعودية — Al Khobar");
+
+    const geoEg = parseVercelGeo(
+      new Headers({ "x-vercel-ip-country": "EG", "x-vercel-ip-city": "Cairo" })
+    );
+    assert.equal(geoEg.formatted, "🇪🇬 مصر — Cairo");
+
+    // Bot / preview filtering
+    for (const ua of [
+      "",
+      "WhatsApp/2.24.12.78 A",
+      "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+      "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+      "curl/8.4.0",
+      "Mozilla/5.0 HeadlessChrome/120.0",
+      "Chrome-Lighthouse",
+    ]) {
+      assert.equal(isBotOrPreviewRequest(new Headers({ "user-agent": ua })), true, `should filter UA: ${ua}`);
+    }
+    assert.equal(
+      isBotOrPreviewRequest(
+        new Headers({ "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)", purpose: "prefetch" })
+      ),
+      true
+    );
+    assert.equal(
+      isBotOrPreviewRequest(
+        new Headers({
+          "user-agent":
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+        })
+      ),
+      false
+    );
+
+    const redis = createMockRedis();
+    const sentMessages: Array<{ text: string; reply_markup?: { inline_keyboard: Array<Array<{ text: string; url: string }>> } }> = [];
+    const tgFetch: typeof fetch = async (_url, init) => {
+      sentMessages.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    setDemoAlertsTestOptions({
+      enabledInTests: true,
+      fetchImpl: tgFetch,
+      redisFetchImpl: redis.fetchImpl,
+    });
+
+    const realBrowserHeaders = new Headers({
+      "user-agent":
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1",
+      "x-forwarded-for": "198.51.100.42",
+      "x-vercel-ip-country": "SA",
+      "x-vercel-ip-city": "Jeddah",
+    });
+
+    const reefi = loadStore("reefi-home");
+    const ashbaz = loadStore("ashbaz");
+
+    // Internal demos skipped
+    const internalRes = await notifyDemoVisitTelegramAlert({
+      store: loadStore("raddak-sales"),
+      headers: realBrowserHeaders,
+    });
+    assert.equal(internalRes.skippedReason, "internal_demo");
+    assert.equal(sentMessages.length, 0);
+
+    // Smoke-test header skipped
+    const smokeRes = await notifyDemoVisitTelegramAlert({
+      store: reefi,
+      headers: new Headers({
+        ...Object.fromEntries(realBrowserHeaders.entries()),
+        "x-raddak-smoke-test": "1",
+      }),
+    });
+    assert.equal(smokeRes.skippedReason, "test_or_smoke");
+
+    // First real visit to reefi-home alerts Telegram and hashes IP in Redis
+    const firstVisit = await notifyDemoVisitTelegramAlert({ store: reefi, headers: realBrowserHeaders });
+    assert.equal(firstVisit.sent, true);
+    assert.equal(sentMessages.length, 1);
+    assert.ok(sentMessages[0].text.includes("عميل فتح رابط الديمو!"));
+    assert.ok(sentMessages[0].text.includes("reefi-home"));
+    assert.ok(sentMessages[0].text.includes("🇸🇦 السعودية — Jeddah"));
+    assert.ok(sentMessages[0].text.includes("https://raddak.app/demo/reefi-home"));
+
+    // Raw IP must never appear in Redis keys
+    assert.equal(
+      redis.commands.some((cmd) => String(cmd[1] ?? "").includes("198.51.100.42")),
+      false
+    );
+
+    // Repeat visit within 30 minutes from same IP to same slug is deduped
+    resetDemoAlertsMemory();
+    const repeatVisit = await notifyDemoVisitTelegramAlert({ store: reefi, headers: realBrowserHeaders });
+    assert.equal(repeatVisit.sent, false);
+    assert.equal(repeatVisit.skippedReason, "deduped");
+    assert.equal(sentMessages.length, 1);
+
+    // Same IP opening a DIFFERENT demo slug (ashbaz) alerts immediately
+    const otherSlugVisit = await notifyDemoVisitTelegramAlert({
+      store: ashbaz,
+      headers: realBrowserHeaders,
+    });
+    assert.equal(otherSlugVisit.sent, true);
+    assert.equal(sentMessages.length, 2);
+    assert.ok(sentMessages[1].text.includes("ashbaz"));
+
+    // Chat alert truncates AI reply snippet and includes /inbox link
+    const longReply = "رد تجريبي ".repeat(40);
+    const chatAlertRes = await notifyDemoChatTelegramAlert({
+      store: ashbaz,
+      headers: realBrowserHeaders,
+      visitorMessage: "بكم أشبز دجاج؟",
+      aiReply: longReply,
+    });
+    assert.equal(chatAlertRes.sent, true);
+    assert.equal(sentMessages.length, 3);
+    assert.ok(sentMessages[2].text.includes("تفاعل حي داخل الديمو!"));
+    assert.ok(sentMessages[2].text.includes("بكم أشبز دجاج؟"));
+    assert.ok(sentMessages[2].text.includes("…"));
+    assert.equal(
+      sentMessages[2].reply_markup?.inline_keyboard[0][0].url,
+      "https://raddak.app/inbox"
+    );
+
+    // Telegram outage (500 / thrown error) NEVER throws or breaks callers
+    const brokenAlert = await notifyDemoChatTelegramAlert({
+      store: ashbaz,
+      headers: realBrowserHeaders,
+      visitorMessage: "تجربة",
+      aiReply: "رد",
+      fetchImpl: async () => {
+        throw new Error("telegram_down");
+      },
+    });
+    assert.equal(brokenAlert.sent, false);
+
+    // /api/chat smoke-test header safely skips Telegram without breaking response
+    const chatRes = await chatPOST(
+      new NextRequest("http://localhost/api/chat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-raddak-smoke-test": "1",
+        },
+        body: JSON.stringify({
+          storeSlug: "ashbaz",
+          sessionId: "smoke-1",
+          message: "بكم أشبز دجاج؟",
+        }),
+      })
+    );
+    assert.equal(chatRes.status, 200);
+    await flushBackgroundTasks();
+    assert.equal(sentMessages.length, 3);
   });
 });

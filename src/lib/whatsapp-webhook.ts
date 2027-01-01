@@ -39,7 +39,9 @@ import {
   resetInboxMemoryStore,
   setInboxMessageReaction,
   updateInboxConversationState,
+  updateOutboundMessageStatus,
   WA_DEDUP_TTL_SECONDS,
+  type MessageDeliveryStatus,
 } from "./inbox-store";
 import { logSafe, safeErrorCode } from "./safeLog";
 import { getGeneralBusinessType, isClinicStore, isDemoStore, isOrderStore, loadStore } from "./store";
@@ -228,6 +230,94 @@ function getCoexistenceAutoResumeMs(): number {
   const raw = Number(process.env.COEXISTENCE_AUTO_RESUME_HOURS?.trim() || "12");
   const hours = Number.isFinite(raw) && raw > 0 ? raw : 12;
   return hours * 60 * 60 * 1000;
+}
+
+export interface ExtractedWhatsAppStatus {
+  id: string;
+  status: MessageDeliveryStatus;
+  timestampIso?: string;
+  phoneNumberId?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+const VALID_DELIVERY_STATUSES = new Set<MessageDeliveryStatus>([
+  "sent",
+  "delivered",
+  "read",
+  "failed",
+]);
+
+function parseMetaTimestampIso(raw: unknown): string | undefined {
+  const str = nonEmptyString(raw);
+  if (!str) return undefined;
+  const num = Number(str);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  const ms = num >= 1e12 ? num : num * 1000;
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
+function sanitizeStatusErrorText(raw: string): string {
+  return raw.replace(/\d{7,}/g, "[redacted]").replace(/\s+/g, " ").trim().slice(0, 180);
+}
+
+/**
+ * Extracts Meta WhatsApp Cloud API delivery/read status updates (`value.statuses[]`)
+ * for outbound messages (`sent`, `delivered`, `read`, `failed`).
+ */
+export function extractWhatsAppStatuses(payload: unknown): ExtractedWhatsAppStatus[] {
+  const root = asRecord(payload);
+  if (!root || !Array.isArray(root.entry)) {
+    return [];
+  }
+
+  const statuses: ExtractedWhatsAppStatus[] = [];
+  for (const rawEntry of root.entry) {
+    const entry = asRecord(rawEntry);
+    if (!entry || !Array.isArray(entry.changes)) continue;
+
+    for (const rawChange of entry.changes) {
+      const change = asRecord(rawChange);
+      const value = change ? asRecord(change.value) : null;
+      if (!value || !Array.isArray(value.statuses)) continue;
+
+      const metadata = asRecord(value.metadata);
+      const phoneNumberId = metadata ? nonEmptyString(metadata.phone_number_id) : undefined;
+
+      for (const rawStatus of value.statuses) {
+        const st = asRecord(rawStatus);
+        if (!st) continue;
+
+        const id = nonEmptyString(st.id);
+        const statusStr = nonEmptyString(st.status)?.toLowerCase() as
+          | MessageDeliveryStatus
+          | undefined;
+        if (!id || !statusStr || !VALID_DELIVERY_STATUSES.has(statusStr)) continue;
+
+        const timestampIso = parseMetaTimestampIso(st.timestamp);
+        const errorsArr = Array.isArray(st.errors) ? st.errors : [];
+        const err0 = errorsArr.length > 0 ? asRecord(errorsArr[0]) : null;
+        const errorCode = err0 ? nonEmptyString(err0.code) : undefined;
+        const errData = err0 ? asRecord(err0.error_data) : null;
+        const rawErrMsg =
+          nonEmptyString(errData?.details) ??
+          nonEmptyString(err0?.title) ??
+          nonEmptyString(err0?.message);
+        const errorMessage = rawErrMsg ? sanitizeStatusErrorText(rawErrMsg) : undefined;
+
+        statuses.push({
+          id,
+          status: statusStr,
+          ...(timestampIso ? { timestampIso } : {}),
+          ...(phoneNumberId ? { phoneNumberId } : {}),
+          ...(errorCode ? { errorCode } : {}),
+          ...(errorMessage ? { errorMessage } : {}),
+        });
+      }
+    }
+  }
+  return statuses;
 }
 
 /**
@@ -606,17 +696,48 @@ export async function handleWhatsAppWebhookPost(
   processed: number;
   duplicatesIgnored: number;
   skipped: number;
+  statusUpdates: number;
   replies: Array<{ to: string; reply: string; handedOff: boolean }>;
 }> {
   const startedAt = Date.now();
   const deadlineAt = startedAt + (deps?.aiBudgetMs ?? WEBHOOK_AI_BUDGET_MS);
   const incomingMessages = extractWhatsAppMessages(payload);
   const incomingEchoes = extractWhatsAppMessageEchoes(payload);
+  const incomingStatuses = extractWhatsAppStatuses(payload);
 
   let processed = 0;
   let duplicatesIgnored = 0;
   let skipped = 0;
+  let statusUpdates = 0;
   const replies: Array<{ to: string; reply: string; handedOff: boolean }> = [];
+
+  // Process outbound delivery & read receipts (`statuses[]`) using O(1) wamid reverse lookup
+  for (const st of incomingStatuses) {
+    if (st.phoneNumberId) {
+      const tenant = resolveWhatsAppTenant(st.phoneNumberId);
+      if (tenant && deps?.allowedSlug && !deps.allowedSlug(tenant.slug)) {
+        skipped += 1;
+        continue;
+      }
+    }
+    const redisOpts = deps?.redisFetchImpl ? { fetchImpl: deps.redisFetchImpl } : undefined;
+    const res = await updateOutboundMessageStatus(
+      {
+        waMessageId: st.id,
+        status: st.status,
+        timestamp: st.timestampIso,
+        errorCode: st.errorCode,
+        errorMessage: st.errorMessage,
+        allowedSlug: deps?.allowedSlug,
+      },
+      redisOpts
+    );
+    if (res.updated) {
+      statusUpdates += 1;
+    } else if (res.reason === "tenant_not_authorized") {
+      skipped += 1;
+    }
+  }
 
   // Process Coexistence echoes (replies sent by clinic reception staff from the mobile app)
   for (const echo of incomingEchoes) {
@@ -1130,5 +1251,5 @@ export async function handleWhatsAppWebhookPost(
     }
   }
 
-  return { processed, duplicatesIgnored, skipped, replies };
+  return { processed, duplicatesIgnored, skipped, statusUpdates, replies };
 }

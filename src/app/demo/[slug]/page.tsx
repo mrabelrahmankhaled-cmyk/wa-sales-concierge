@@ -1,8 +1,11 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import WhatsAppSimulator from "@/components/WhatsAppSimulator";
 import { SITE_NAME } from "@/components/landing/seo";
 import { isGeminiConfigured } from "@/lib/agent";
+import { scheduleBackgroundTask } from "@/lib/backgroundTasks";
+import { notifyDemoVisitTelegramAlert } from "@/lib/demo-alerts";
 import { getGeneralBusinessType, isClinicStore, isPlaceholderPhone, isPublicDemoSlug, loadStore, StoreNotFoundError } from "@/lib/store";
 import type { LoadedStore } from "@/lib/types";
 
@@ -178,6 +181,18 @@ export default async function DemoStorePage({
       notFound();
     }
     throw error;
+  }
+
+  if (!isPublicDemoSlug(store.config.slug)) {
+    try {
+      const reqHeaders = await headers();
+      scheduleBackgroundTask(
+        () => notifyDemoVisitTelegramAlert({ store, headers: reqHeaders }),
+        "demo_visit_alert"
+      );
+    } catch {
+      // Outside request context — ignore safely.
+    }
   }
 
   const showInspector =

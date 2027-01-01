@@ -2,10 +2,29 @@ import { logSafe, safeErrorCode } from "./safeLog";
 
 export const MAX_MESSAGES_PER_CONVERSATION = 200;
 export const WA_DEDUP_TTL_SECONDS = 86_400; // 24 hours
+export const WA_WAMID_INDEX_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const REDIS_TIMEOUT_MS = 3_000;
 const CONVS_INDEX_KEY = "raddak:convs:index";
 
 export type InboxStorageMode = "redis" | "memory";
+export type MessageDeliveryStatus = "sent" | "delivered" | "read" | "failed";
+
+export interface WamidLookupRecord {
+  phone: string;
+  messageId: string;
+  storeSlug?: string;
+}
+
+export function formatDeliveryErrorHint(errorCode?: string, errorMessage?: string): string {
+  const code = errorCode?.trim();
+  const msg = errorMessage?.trim();
+  if (code === "131047") return "انتهت نافذة الـ 24 ساعة";
+  if (code === "131026") return "تعذر التسليم للرقم (131026)";
+  if (code && msg) return `${msg} (${code})`;
+  if (code) return `رمز الخطأ ${code}`;
+  if (msg) return msg;
+  return "تعذر تسليم الرسالة";
+}
 export type PausedReason =
   | "manual"
   | "escalated"
@@ -28,6 +47,9 @@ export interface InboxConversation {
   lastMessageAt: string; // ISO-8601
   unreadCount: number;
   phoneNumberId?: string;
+  lastMessageSender?: InboxMessageSender;
+  lastMessageWaId?: string;
+  lastMessageDeliveryStatus?: MessageDeliveryStatus;
 }
 
 export interface InboxReplyContext {
@@ -49,6 +71,10 @@ export interface InboxMessage {
   replyTo?: InboxReplyContext;
   reaction?: string;
   customerReaction?: string;
+  deliveryStatus?: MessageDeliveryStatus;
+  deliveryStatusUpdatedAt?: string; // ISO-8601
+  deliveryErrorCode?: string;
+  deliveryErrorMessage?: string;
 }
 
 export interface InboxStoreOptions {
@@ -64,12 +90,14 @@ const memoryConversations = new Map<string, InboxConversation>();
 const memoryMessages = new Map<string, InboxMessage[]>();
 const memoryDedup = new Map<string, number>(); // waMessageId -> expiresAtMs
 const memoryCounters = new Map<string, { count: number; expiresAt: number }>();
+const memoryWamidIndex = new Map<string, { record: WamidLookupRecord; expiresAt: number }>();
 
 export function resetInboxMemoryStore(): void {
   memoryConversations.clear();
   memoryMessages.clear();
   memoryDedup.clear();
   memoryCounters.clear();
+  memoryWamidIndex.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -115,6 +143,10 @@ function msgsKey(normPhone: string, scope = ""): string {
 
 function dedupKey(waMessageId: string): string {
   return `raddak:dedup:${waMessageId}`;
+}
+
+function wamidKey(waMessageId: string): string {
+  return `wa:wamid:${waMessageId.trim()}`;
 }
 
 async function redisCommand(
@@ -470,6 +502,7 @@ export async function recordInboundMessage(
     lastMessageText: params.text,
     lastMessageAt: timestamp,
     unreadCount: (existing?.unreadCount ?? 0) + 1,
+    lastMessageSender: "customer",
     ...(params.phoneNumberId || existing?.phoneNumberId
       ? { phoneNumberId: params.phoneNumberId || existing?.phoneNumberId }
       : {}),
@@ -525,6 +558,8 @@ export async function recordOutboundMessage(
     ? (params.pausedReason ?? (params.handedOff ? "escalated" : "human_replied"))
     : (existing?.pausedReason ?? null);
 
+  const cleanWaId = params.waMessageId?.trim() || undefined;
+
   const conversation: InboxConversation = {
     phone: normPhone,
     customerName: existing?.customerName ?? "",
@@ -534,6 +569,8 @@ export async function recordOutboundMessage(
     lastMessageText: params.text,
     lastMessageAt: timestamp,
     unreadCount: params.resetUnread ? 0 : (existing?.unreadCount ?? 0),
+    lastMessageSender: params.sender,
+    ...(cleanWaId ? { lastMessageWaId: cleanWaId, lastMessageDeliveryStatus: "sent" as const } : {}),
     ...(params.phoneNumberId || existing?.phoneNumberId
       ? { phoneNumberId: params.phoneNumberId || existing?.phoneNumberId }
       : {}),
@@ -545,7 +582,13 @@ export async function recordOutboundMessage(
     sender: params.sender,
     text: params.text,
     timestamp,
-    ...(params.waMessageId ? { waMessageId: params.waMessageId } : {}),
+    ...(cleanWaId
+      ? {
+          waMessageId: cleanWaId,
+          deliveryStatus: "sent" as const,
+          deliveryStatusUpdatedAt: timestamp,
+        }
+      : {}),
     ...(params.handedOff !== undefined ? { handedOff: params.handedOff } : {}),
     ...(params.modelUsed ? { modelUsed: params.modelUsed } : {}),
     ...(params.replyTo ? { replyTo: params.replyTo } : {}),
@@ -553,6 +596,25 @@ export async function recordOutboundMessage(
 
   await appendMessage(normPhone, message, scopedOpts);
   await saveConversation(conversation, nowDate.getTime(), scopedOpts);
+
+  if (cleanWaId) {
+    const lookupRecord: WamidLookupRecord = {
+      phone: normPhone,
+      messageId: message.id,
+      storeSlug: conversation.storeSlug,
+    };
+    memoryWamidIndex.set(cleanWaId, {
+      record: lookupRecord,
+      expiresAt: nowDate.getTime() + WA_WAMID_INDEX_TTL_SECONDS * 1000,
+    });
+    if (getRedisConfig()) {
+      await redisCommand(
+        ["SET", wamidKey(cleanWaId), JSON.stringify(lookupRecord), "EX", WA_WAMID_INDEX_TTL_SECONDS],
+        scopedOpts
+      );
+    }
+  }
+
   return { conversation: cloneConversation(conversation), message };
 }
 
@@ -682,4 +744,152 @@ export async function setInboxMessageReaction(
   }
 
   return { ...updated };
+}
+
+// ---------------------------------------------------------------------------
+// Outbound WhatsApp delivery & read receipts (`wamid` O(1) reverse lookup)
+// ---------------------------------------------------------------------------
+const DELIVERY_STATUS_RANK: Record<Exclude<MessageDeliveryStatus, "failed">, number> = {
+  sent: 1,
+  delivered: 2,
+  read: 3,
+};
+
+export async function lookupWamidRecord(
+  waMessageId: string,
+  options?: InboxStoreOptions
+): Promise<WamidLookupRecord | null> {
+  const cleanWaId = waMessageId.trim();
+  if (!cleanWaId) return null;
+
+  if (getRedisConfig()) {
+    const remote = await redisCommand(["GET", wamidKey(cleanWaId)], options);
+    if (remote.ok) {
+      const parsed = safeParseJson<WamidLookupRecord>(remote.result);
+      if (parsed?.phone && parsed?.messageId) return parsed;
+      return null;
+    }
+  }
+
+  const mem = memoryWamidIndex.get(cleanWaId);
+  if (!mem) return null;
+  if (mem.expiresAt <= Date.now()) {
+    memoryWamidIndex.delete(cleanWaId);
+    return null;
+  }
+  return { ...mem.record };
+}
+
+export async function updateOutboundMessageStatus(
+  params: {
+    waMessageId: string;
+    status: MessageDeliveryStatus;
+    timestamp?: string; // ISO-8601
+    errorCode?: string;
+    errorMessage?: string;
+    allowedSlug?: (slug: string) => boolean;
+  },
+  options?: InboxStoreOptions
+): Promise<{
+  updated: boolean;
+  reason?:
+    | "unknown_wamid"
+    | "tenant_not_authorized"
+    | "message_not_found"
+    | "out_of_order_ignored"
+    | "duplicate_status";
+  message?: InboxMessage;
+}> {
+  const cleanWaId = params.waMessageId.trim();
+  if (!cleanWaId) return { updated: false, reason: "unknown_wamid" };
+
+  const record = await lookupWamidRecord(cleanWaId, options);
+  if (!record) return { updated: false, reason: "unknown_wamid" };
+
+  const tenantSlug = record.storeSlug || "raddak-sales";
+  if (params.allowedSlug && !params.allowedSlug(tenantSlug)) {
+    return { updated: false, reason: "tenant_not_authorized" };
+  }
+
+  const scopedOpts: InboxStoreOptions = { ...options, storeSlug: tenantSlug };
+  const normPhone = normalizeWhatsAppPhone(record.phone);
+  if (!normPhone) return { updated: false, reason: "message_not_found" };
+  const scope = normalizeScopeSlug(tenantSlug);
+
+  const messages = await getInboxMessages(normPhone, scopedOpts);
+  let targetIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].id === record.messageId || messages[i].waMessageId === cleanWaId) {
+      targetIndex = i;
+      break;
+    }
+  }
+  if (targetIndex === -1) return { updated: false, reason: "message_not_found" };
+
+  const currentMsg = messages[targetIndex];
+  const currentStatus = currentMsg.deliveryStatus;
+
+  // Monotonic protection: late `delivered`/`sent` never downgrade `read` or `failed`.
+  if (params.status !== "failed") {
+    if (currentStatus === "failed") {
+      return { updated: false, reason: "out_of_order_ignored", message: { ...currentMsg } };
+    }
+    if (currentStatus) {
+      const currentRank = DELIVERY_STATUS_RANK[currentStatus];
+      const nextRank = DELIVERY_STATUS_RANK[params.status];
+      if (nextRank < currentRank) {
+        return { updated: false, reason: "out_of_order_ignored", message: { ...currentMsg } };
+      }
+      if (nextRank === currentRank) {
+        return { updated: false, reason: "duplicate_status", message: { ...currentMsg } };
+      }
+    }
+  }
+
+  const updatedMsg: InboxMessage = {
+    ...currentMsg,
+    deliveryStatus: params.status,
+    deliveryStatusUpdatedAt: params.timestamp || new Date().toISOString(),
+    ...(params.status === "failed"
+      ? {
+          ...(params.errorCode ? { deliveryErrorCode: params.errorCode } : {}),
+          ...(params.errorMessage ? { deliveryErrorMessage: params.errorMessage } : {}),
+        }
+      : {}),
+  };
+
+  messages[targetIndex] = updatedMsg;
+  memoryMessages.set(
+    memKey(normPhone, scope),
+    messages.map((m) => ({ ...m }))
+  );
+
+  if (getRedisConfig()) {
+    const redisIndex = targetIndex - messages.length;
+    await redisCommand(
+      ["LSET", msgsKey(normPhone, scope), redisIndex, JSON.stringify(updatedMsg)],
+      scopedOpts
+    );
+  }
+
+  const conv = await getInboxConversation(normPhone, scopedOpts);
+  if (
+    conv &&
+    (conv.lastMessageWaId === cleanWaId || targetIndex === messages.length - 1) &&
+    conv.lastMessageSender !== "customer"
+  ) {
+    const updatedConv: InboxConversation = {
+      ...conv,
+      lastMessageDeliveryStatus: params.status,
+    };
+    memoryConversations.set(memKey(normPhone, scope), cloneConversation(updatedConv));
+    if (getRedisConfig()) {
+      await redisCommand(
+        ["SET", convKey(normPhone, scope), JSON.stringify(updatedConv)],
+        scopedOpts
+      );
+    }
+  }
+
+  return { updated: true, message: { ...updatedMsg } };
 }

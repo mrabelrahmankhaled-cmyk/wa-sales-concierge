@@ -12,6 +12,7 @@ import {
 import { scheduleBackgroundTask } from "@/lib/backgroundTasks";
 import { notifyBookingFromAgentResult } from "@/lib/bookingNotifier";
 import type { ClinicOnboardingSubmission } from "@/lib/clinicOnboarding";
+import { notifyDemoChatTelegramAlert } from "@/lib/demo-alerts";
 import { checkDemoRateLimit, DEMO_RATE_LIMITED_MESSAGE } from "@/lib/demo-rate-limit";
 import { processClinicOnboardingIntake } from "@/lib/onboarding-pipeline";
 import { logSafe, safeErrorCode } from "@/lib/safeLog";
@@ -92,6 +93,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       message,
       channel: "web",
     });
+    scheduleBackgroundTask(
+      () =>
+        notifyDemoChatTelegramAlert({
+          store,
+          headers: request.headers,
+          visitorMessage: message,
+          aiReply: result.reply,
+        }),
+      "demo_chat_alert"
+    );
     if (result.booking) {
       // Gated inside the notifier: live (non-demo) clinics only, and web turns only when
       // ALLOW_WEB_BOOKING_NOTIFY=true. Runs after the response is sent.
