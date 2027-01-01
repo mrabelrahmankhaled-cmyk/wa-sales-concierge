@@ -206,8 +206,8 @@ export function normalizeSearchText(input: string): string {
 }
 
 /**
- * Expands common Saudi e-commerce Arabic/English synonyms (jewelry, abayas, jalabiyas, fashion)
- * so singular/plural queries match seamlessly.
+ * Expands common Saudi e-commerce Arabic/English synonyms (jewelry, abayas, jalabiyas, fashion,
+ * furniture & home decor) so singular/plural queries match seamlessly.
  */
 const SYNONYM_GROUPS: string[][] = [
   ["خاتم", "خواتم", "دبله", "دبل", "محبس", "ring", "rings"],
@@ -234,6 +234,15 @@ const SYNONYM_GROUPS: string[][] = [
   ["تقشير", "peel", "peeling"],
   ["نضاره", "skin booster", "سكين بوستر"],
   ["كشف", "استشاره", "consultation"],
+  // Furniture & home decor
+  ["طاوله", "طاولات", "طاولتين", "table", "tables"],
+  ["مدخل", "مداخل", "كونسول", "console"],
+  ["مرايا", "مرايات", "مرايه", "مراه", "مريا", "mirror", "mirrors"],
+  ["كرسي", "كراسي", "مقعد", "مقاعد", "chair", "chairs"],
+  ["لوحه", "لوحات", "جداريه", "حائط", "art", "frame"],
+  ["عربيه", "عربيات", "ترولي", "عربه", "تقديم", "trolley", "cart"],
+  ["كوفي", "قهوه", "coffee"],
+  ["دولاب", "دواليب", "خزانه", "بوفيه", "cabinet"],
 ];
 
 export function expandTokenVariants(token: string): string[] {
@@ -427,7 +436,8 @@ export function searchProducts(
           const variants = expandTokenVariants(token);
           const hit = variants.some((v) => searchableBlob.includes(v));
           if (hit) {
-            score += normalizeSearchText(product.name).includes(variants[0]) ? 4 : 2;
+            const normName = normalizeSearchText(product.name);
+            score += variants.some((v) => normName.includes(v)) ? 4 : 2;
             matchedTokens += 1;
           }
         }

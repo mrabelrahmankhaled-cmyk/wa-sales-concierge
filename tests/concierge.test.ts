@@ -12,6 +12,7 @@ import {
   assertNoSecretsInConfig,
   SecretInStoreConfigError,
   isClinicStore,
+  isPublicDemoSlug,
   listStoreSlugs,
   loadStore,
   searchProducts,
@@ -2101,5 +2102,61 @@ describe("10. Clinic Onboarding (Intake Form, priceType/offerEndsAt & new-clinic
       fs.rmSync(emptyDir, { recursive: true, force: true });
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Reefi Home Tenant (Jeddah Furniture & Decor)", () => {
+  it("loads reefi-home catalog with 19 verified products, keeps prospect phone private, and stays noindex", () => {
+    const reefi = loadStore("reefi-home", { bypassCache: true });
+    assert.equal(reefi.config.slug, "reefi-home");
+    assert.equal(reefi.config.humanHandoffPhone, "+966532748090");
+    assert.equal(isPublicDemoSlug("reefi-home"), false);
+    assert.equal(reefi.catalog.length, 19);
+    assert.equal(reefi.catalog.filter((p) => p.inStock).length, 18);
+    assert.equal(reefi.catalog.filter((p) => !p.inStock).length, 1);
+    assert.equal(JSON.stringify(reefi).includes("554979675"), false);
+
+    const consoles = searchProducts(reefi, {
+      query: "مداخل تحت 700",
+      category: "مداخل وكونسول",
+      maxPrice: 700,
+      inStockOnly: true,
+    });
+    const consoleCodes = (consoles.products as Product[]).map((p) => p.code).sort();
+    assert.deepEqual(consoleCodes, ["AzPYmZp", "aYoonR", "gZZwywE"]);
+
+    // Unfiltered query also finds all 3 consoles (plus mirror NKwDNnq whose description mentions المدخل)
+    const entryItems = searchProducts(reefi, {
+      query: "مداخل تحت 700",
+      maxPrice: 700,
+      inStockOnly: true,
+    });
+    for (const code of ["AzPYmZp", "aYoonR", "gZZwywE"]) {
+      assert.ok((entryItems.products as Product[]).some((p) => p.code === code));
+    }
+
+    const coffee = searchProducts(reefi, { query: "ركن قهوة", inStockOnly: true });
+    assert.ok((coffee.products as Product[]).some((p) => p.code === "ZYREVnQ" && p.price === 799));
+
+    const mirrors = searchProducts(reefi, { query: "مرايا", inStockOnly: true });
+    assert.ok((mirrors.products as Product[]).length >= 5);
+
+    const tables = searchProducts(reefi, { query: "طاولات", inStockOnly: true });
+    assert.ok((tables.products as Product[]).some((p) => p.code === "ePwPjqa"));
+
+    const outOfStockTable = getProductByCode(reefi, { code: "1250" });
+    assert.equal(outOfStockTable.found, true);
+    assert.equal((outOfStockTable.product as Product).inStock, false);
+
+    const shipping = getStorePolicy(reefi, { topic: "shipping" });
+    assert.ok(String(shipping.shippingPolicy).includes("سوق 7"));
+    assert.ok(String(shipping.shippingPolicy).includes("جدة"));
+
+    const returns = getStorePolicy(reefi, { topic: "returns" });
+    assert.ok(String(returns.returnPolicy).includes("24 ساعة"));
+    assert.ok(String(returns.returnPolicy).includes("جدة"));
+
+    const installments = getStorePolicy(reefi, { topic: "installments" });
+    assert.ok(JSON.stringify(installments).includes("Tabby"));
   });
 });
