@@ -243,6 +243,16 @@ const SYNONYM_GROUPS: string[][] = [
   ["عربيه", "عربيات", "ترولي", "عربه", "تقديم", "trolley", "cart"],
   ["كوفي", "قهوه", "coffee"],
   ["دولاب", "دواليب", "خزانه", "بوفيه", "cabinet"],
+  // Bukhari & Uzbek restaurant dishes
+  ["ششبرك", "شيشبرك", "شيش برك", "shishbarak", "shoshbarak"],
+  ["شوربه", "شربه", "مرق", "soup"],
+  ["صمصو", "سامسو", "سيمسو", "سمسو", "samso"],
+  ["منتو", "مانتو", "مينتو", "manto", "mento"],
+  ["قوشنان", "كوشنان", "غوشنان", "koshnan", "goshnan"],
+  ["لغمن", "لاغمان", "لقمن", "نودلز", "laghman", "noodles"],
+  ["يطازه", "يطازا", "يوطازا", "yotaza"],
+  ["جواوا", "جيواوا", "jiwawa"],
+  ["مفرزن", "مفرزنات", "مجمد", "frozen"],
 ];
 
 export function expandTokenVariants(token: string): string[] {

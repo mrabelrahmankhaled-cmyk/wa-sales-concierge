@@ -7,6 +7,7 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import { NextRequest } from "next/server";
 import {
   escalateToHuman,
+  getGeneralBusinessType,
   getProductByCode,
   getStorePolicy,
   assertNoSecretsInConfig,
@@ -67,6 +68,7 @@ import {
   resolveArabicRelativeDay,
   validateSaudiMobile,
 } from "../src/lib/clinic";
+import { captureOrderRequest } from "../src/lib/orders";
 import {
   CatalogSchema,
   ClinicCatalogSchema,
@@ -929,9 +931,9 @@ describe("7. Raddak Clinic Vertical (demo-clinic, Booking Capture, Riyadh Dates 
     }
     for (const slug of slugs) {
       const store = loadStore(slug, { bypassCache: true });
-      if (isClinicStore(store.config)) {
-        // Every clinic tenant (demo or onboarded) loads cleanly and never carries fake product URLs.
-        assert.ok(store.catalog.every((p) => p.url === undefined), `${slug}: clinic services must not carry URLs`);
+      if (isClinicStore(store.config) || getGeneralBusinessType(store.config) !== null) {
+        // Clinic and general-business (e.g. restaurant) tenants do not carry per-item e-commerce URLs.
+        assert.ok(store.catalog.every((p) => p.url === undefined), `${slug}: items must not carry fake URLs`);
         continue;
       }
       assert.ok(store.catalog.length > 0);
@@ -2158,5 +2160,92 @@ describe("Reefi Home Tenant (Jeddah Furniture & Decor)", () => {
 
     const installments = getStorePolicy(reefi, { topic: "installments" });
     assert.ok(JSON.stringify(installments).includes("Tabby"));
+  });
+});
+
+describe("Ashbiz Restaurant Tenant (Jeddah & Al Khobar Bukhari & Uzbek Menu)", () => {
+  it("loads ashbaz catalog with 30 verified items, public-only branch numbers, and stays noindex", () => {
+    const ashbaz = loadStore("ashbaz", { bypassCache: true });
+    assert.equal(ashbaz.config.slug, "ashbaz");
+    assert.equal(ashbaz.config.businessType, "restaurant");
+    assert.equal(isPublicDemoSlug("ashbaz"), false);
+    assert.equal(ashbaz.catalog.length, 30);
+
+    // Positive allowlist check so no personal lead number is ever written into the repo
+    const allowedPhones = new Set(["567738328", "560912111", "592380392"]);
+    const foundPhones = JSON.stringify(ashbaz).match(/5\d{8}/g) ?? [];
+    assert.ok(foundPhones.length > 0, "Expected verified public branch numbers");
+    for (const phone of foundPhones) {
+      assert.ok(allowedPhones.has(phone), `Unexpected phone number in ashbaz store: ${phone}`);
+    }
+
+    const prompt = buildSystemPrompt(ashbaz);
+    assert.ok(prompt.includes("الشاي الأخضر"));
+    assert.ok(prompt.includes("0592380392"));
+
+    const toolNames = getToolDeclarationsForStore(ashbaz).map((t) => t.name);
+    for (const expected of [
+      "capture_order_request",
+      "search_products",
+      "get_store_policy",
+      "escalate_to_human",
+      "close_off_topic_conversation",
+    ]) {
+      assert.ok(toolNames.includes(expected), `Missing tool ${expected}`);
+    }
+
+    const chicken = searchProducts(ashbaz, { query: "أشبز دجاج" }).products as Product[];
+    assert.ok(chicken.some((p) => p.code === "ASH-06" && p.price === 37));
+
+    const lamb = searchProducts(ashbaz, { query: "اشبز لحم" }).products as Product[];
+    assert.ok(lamb.some((p) => p.code === "ASH-07" && p.price === 88));
+
+    const shishbarak = searchProducts(ashbaz, { query: "شيشبرك" }).products as Product[];
+    assert.ok(shishbarak.some((p) => p.code === "ASH-01" && p.price === 26));
+    assert.ok(shishbarak.some((p) => p.code === "ASH-23" && p.price === 92));
+
+    const samso = searchProducts(ashbaz, { query: "سامسو" }).products as Product[];
+    assert.ok(samso.some((p) => p.code === "ASH-02" && p.price === 19));
+
+    const koshnan = searchProducts(ashbaz, { query: "كوشنان" }).products as Product[];
+    assert.ok(koshnan.some((p) => p.code === "ASH-13" && p.price === 18));
+    assert.ok(koshnan.some((p) => p.code === "ASH-14" && p.price === 16));
+
+    const laghman = searchProducts(ashbaz, { query: "لاغمان" }).products as Product[];
+    assert.ok(laghman.some((p) => p.code === "ASH-09" && p.price === 44));
+
+    const manto = searchProducts(ashbaz, { query: "مانتو" }).products as Product[];
+    assert.ok(manto.some((p) => p.code === "ASH-03" && p.price === 19));
+    assert.ok(manto.some((p) => p.code === "ASH-04" && p.price === 19));
+    assert.ok(manto.some((p) => p.code === "ASH-25" && p.price === 17.5));
+
+    const policy = getStorePolicy(ashbaz, { topic: "all" });
+    const policyJson = JSON.stringify(policy);
+    for (const token of ["المحمدية", "أبحر الشمالية", "الخبر الشمالية", "شارع الأمير تركي", "12:30"]) {
+      assert.ok(policyJson.includes(token), `Missing branch/hours detail: ${token}`);
+    }
+
+    const orderArgs = {
+      items: [
+        { name: "أشبز دجاج", quantity: 2, color: "غير محدد" },
+        { name: "منتو", quantity: 1, color: "غير محدد" },
+        { name: "ششبرك", quantity: 1, color: "غير محدد" },
+      ],
+      customerName: "فيصل",
+      phone: "0551234567",
+      deliveryLocation: "استلام من فرع الخبر الشمالية",
+    };
+    const summaryRes = captureOrderRequest(ashbaz, orderArgs, { customerText: "أبغى أطلب" });
+    assert.equal(summaryRes.ok, false);
+    assert.equal(summaryRes.status, "needs_confirmation");
+    const summaryText = String(summaryRes.customerReply);
+    assert.ok(summaryText.includes("*119 ريال*"));
+
+    const confirmRes = captureOrderRequest(ashbaz, orderArgs, {
+      lastAssistantText: summaryText,
+      customerText: "نعم اعتمد",
+    });
+    assert.equal(confirmRes.ok, true);
+    assert.ok(String(confirmRes.customerReply).includes("*119 ريال*"));
   });
 });
