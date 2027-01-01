@@ -7,6 +7,7 @@ import {
   type EscalateToHumanArgs,
   type GetProductByCodeArgs,
   type GetStorePolicyArgs,
+  type ListFullCatalogArgs,
   type LoadedStore,
   type Product,
   type SearchProductsArgs,
@@ -313,6 +314,217 @@ const STOP_WORDS = new Set(
   ].map(normalizeSearchText)
 );
 
+const BROWSE_CATALOG_WORDS = new Set(
+  [
+    "منيو",
+    "المنيو",
+    "قائمه",
+    "القائمه",
+    "طعام",
+    "الطعام",
+    "اكل",
+    "الاكل",
+    "اصناف",
+    "الاصناف",
+    "منتجات",
+    "المنتجات",
+    "قطع",
+    "القطع",
+    "كتالوج",
+    "الكتالوج",
+    "خدمات",
+    "الخدمات",
+    "عروض",
+    "العروض",
+    "كامل",
+    "كامله",
+    "كل",
+    "الكل",
+    "جميع",
+    "باقي",
+    "بقيه",
+    "اعرض",
+    "اعرضلي",
+    "وريني",
+    "عطني",
+    "ارسلي",
+    "شوف",
+    "ايش",
+    "وش",
+    "اي",
+    "ايه",
+    "اى",
+    "هو",
+    "هي",
+    "ياريت",
+    "ياليت",
+    "لو",
+    "سمحت",
+    "menu",
+    "catalog",
+    "full",
+    "all",
+    "list",
+    "items",
+    "products",
+    "everything",
+  ].map(normalizeSearchText)
+);
+
+export const MAX_FULL_CATALOG_ITEMS = 80;
+
+/**
+ * Orders signature/main categories ahead of starters, frozen items, sides/salads, and drinks/add-ons
+ * so broad browsing NEVER puts 3-SAR water or sauces above main dishes. Non-restaurant categories
+ * get rank 25 and preserve their curated first-seen order in catalog.json.
+ */
+export function getCategoryPriorityRank(rawCategory: string): number {
+  const norm = normalizeSearchText(rawCategory);
+  if (/رييسي|رئيسي|وجبات|صواني|بوكس|مشويات|شوايه/.test(norm)) return 10;
+  if (/مقبلات|معجنات|فطاير|سمبوس|شورب/.test(norm)) return 20;
+  if (/مفرزن/.test(norm)) return 30;
+  if (/سلط|جانبي|اضاف|صوص/.test(norm)) return 40;
+  if (/مشروب|عصير|عصاير|مياه|حلي|حلويات/.test(norm)) return 50;
+  return 25;
+}
+
+export function sortCatalogForBrowsing(items: Product[]): Product[] {
+  const categoryFirstSeen = new Map<string, number>();
+  const itemOriginalIndex = new Map<Product, number>();
+  items.forEach((item, idx) => {
+    if (!categoryFirstSeen.has(item.category)) {
+      categoryFirstSeen.set(item.category, idx);
+    }
+    itemOriginalIndex.set(item, idx);
+  });
+
+  return [...items].sort((a, b) => {
+    const rankDiff = getCategoryPriorityRank(a.category) - getCategoryPriorityRank(b.category);
+    if (rankDiff !== 0) return rankDiff;
+    const catOrderDiff =
+      (categoryFirstSeen.get(a.category) ?? 0) - (categoryFirstSeen.get(b.category) ?? 0);
+    if (catOrderDiff !== 0) return catOrderDiff;
+    if (a.inStock !== b.inStock) return a.inStock ? -1 : 1;
+    return (itemOriginalIndex.get(a) ?? 0) - (itemOriginalIndex.get(b) ?? 0);
+  });
+}
+
+function formatCurrencyLabel(currency: string): string {
+  return currency.trim().toUpperCase() === "SAR" ? "ريال" : currency.trim();
+}
+
+function buildGroupedCatalogView(
+  store: LoadedStore,
+  sortedItems: Product[],
+  now: Date = new Date()
+): {
+  capped: Product[];
+  categories: Array<{ category: string; count: number; items: Array<Record<string, unknown>> }>;
+  formattedCatalog: string;
+} {
+  const clinicOrGeneral =
+    isClinicStore(store.config) || getGeneralBusinessType(store.config) !== null;
+  const currencyLabel = formatCurrencyLabel(store.config.currency);
+  const capped = sortedItems.slice(0, MAX_FULL_CATALOG_ITEMS);
+
+  const grouped = new Map<string, Product[]>();
+  for (const item of capped) {
+    const existing = grouped.get(item.category);
+    if (existing) existing.push(item);
+    else grouped.set(item.category, [item]);
+  }
+
+  const categories: Array<{
+    category: string;
+    count: number;
+    items: Array<Record<string, unknown>>;
+  }> = [];
+  const formattedSections: string[] = [];
+
+  for (const [catName, items] of grouped.entries()) {
+    const presentedItems: Array<Record<string, unknown>> = items.map((p) => {
+      if (clinicOrGeneral) {
+        return presentClinicService(p, currencyLabel, now);
+      }
+      return {
+        code: p.code,
+        name: p.name,
+        category: p.category,
+        price: p.price,
+        priceLabel: `${p.price} ${currencyLabel}`,
+        inStock: p.inStock,
+        ...(p.karat ? { karat: p.karat } : {}),
+        ...(p.sizes ? { sizes: p.sizes } : {}),
+        ...(p.url ? { url: p.url } : {}),
+        description: p.description,
+      };
+    });
+
+    categories.push({
+      category: catName,
+      count: items.length,
+      items: presentedItems,
+    });
+
+    const lines = items.map((p) => {
+      const priceLabel =
+        p.priceType === "from" ? `يبدأ من ${p.price} ${currencyLabel}` : `${p.price} ${currencyLabel}`;
+      const activeOffer = p.offerNote && !isOfferExpired(p, now) ? p.offerNote : undefined;
+      return `• ${p.name} — *${priceLabel}*${activeOffer ? ` (${activeOffer})` : ""}${!p.inStock ? " (نفدت الكمية حالياً)" : ""}`;
+    });
+    formattedSections.push(`*${catName}*\n${lines.join("\n")}`);
+  }
+
+  return {
+    capped,
+    categories,
+    formattedCatalog: formattedSections.join("\n\n"),
+  };
+}
+
+/**
+ * Tool: `list_full_catalog`
+ * Returns the complete approved menu / product catalog grouped by category (main/signature
+ * categories first) with exact prices and zero cheapest-first distortion.
+ */
+export function listFullCatalog(
+  store: LoadedStore,
+  args: ListFullCatalogArgs = {},
+  now: Date = new Date()
+): Record<string, unknown> {
+  const { category, inStockOnly = false } = args;
+
+  const filtered = store.catalog.filter((product) => {
+    if (inStockOnly && !product.inStock) {
+      return false;
+    }
+    if (category && category.trim()) {
+      const catVariants = expandTokenVariants(category);
+      const productCatNorm = normalizeSearchText(`${product.category} ${product.name}`);
+      if (!catVariants.some((variant) => productCatNorm.includes(variant))) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const sorted = sortCatalogForBrowsing(filtered);
+  const { capped, categories, formattedCatalog } = buildGroupedCatalogView(store, sorted, now);
+
+  return {
+    storeName: store.config.storeName,
+    currency: store.config.currency,
+    totalCatalogItems: store.catalog.length,
+    returnedItemsCount: capped.length,
+    inStockCount: capped.filter((p) => p.inStock).length,
+    isCompleteCatalog: capped.length === filtered.length && !(category && category.trim()),
+    categories,
+    formattedCatalog,
+    strictInstruction:
+      "التزم حرفياً بهذه القائمة المعتمدة فقط. يُمنع منعاً باتاً اختلاق أو إضافة أو تخمين أي صنف أو منتج أو سعر غير موجود في categories أعلاه.",
+  };
+}
+
 /**
  * Tool 1: `get_product_by_code`
  * Case-insensitive exact or partial lookup by product code (e.g., `B039` or `b039`).
@@ -408,8 +620,12 @@ export function searchProducts(
   const rawTokens = normalizedQuery
     .split(" ")
     .filter((tok) => tok.length > 0 && !STOP_WORDS.has(tok));
+  const isRaddakSales = store.config.slug === "raddak-sales";
+  const effectiveTokens = isRaddakSales
+    ? rawTokens
+    : rawTokens.filter((tok) => !BROWSE_CATALOG_WORDS.has(tok));
 
-  if (rawTokens.length > 0) {
+  if (effectiveTokens.length > 0) {
     const scored = candidates
       .map((product) => {
         const searchableBlob = normalizeSearchText(
@@ -428,7 +644,7 @@ export function searchProducts(
         let score = 0;
         let matchedTokens = 0;
 
-        for (const token of rawTokens) {
+        for (const token of effectiveTokens) {
           // Exact karat check so "21" doesn't accidentally match "18" and vice-versa
           if (token === "18" || token === "21" || token === "22" || token === "24") {
             const productKaratNorm = normalizeSearchText(product.karat ?? "");
@@ -462,7 +678,7 @@ export function searchProducts(
       .filter((entry) => entry.matchedTokens > 0);
 
     // Require all specified karat constraints if present in tokens
-    const karatTokens = rawTokens.filter((t) => ["18", "21", "22", "24"].includes(t));
+    const karatTokens = effectiveTokens.filter((t) => ["18", "21", "22", "24"].includes(t));
     const filteredScored =
       karatTokens.length > 0
         ? scored.filter(({ product }) => {
@@ -481,12 +697,55 @@ export function searchProducts(
     });
 
     candidates = filteredScored.map((entry) => entry.product);
-  } else {
-    // No text tokens (only category / maxPrice / inStockOnly filters)
+  } else if (isRaddakSales) {
+    // Keep existing raddak-sales behavior untouched
     candidates.sort((a, b) => {
       if (a.inStock !== b.inStock) return a.inStock ? -1 : 1;
       return a.price - b.price;
     });
+  } else {
+    // Broad catalog/menu or category browse: keep signature/main categories first
+    candidates = sortCatalogForBrowsing(candidates);
+
+    if (typeof maxPrice !== "number") {
+      const { capped, categories, formattedCatalog } = buildGroupedCatalogView(
+        store,
+        candidates,
+        now
+      );
+      return {
+        currency: store.config.currency,
+        totalMatches: candidates.length,
+        totalCatalogItems: store.catalog.length,
+        filtersApplied: {
+          query: query || null,
+          maxPrice: null,
+          category: category || null,
+          inStockOnly,
+        },
+        products: clinic
+          ? capped.map((p) => presentClinicService(p, store.config.currency, now))
+          : capped,
+        categories,
+        formattedCatalog,
+        strictInstruction:
+          "التزم حرفياً بهذه القائمة المعتمدة فقط. يُمنع منعاً باتاً اختلاق أو إضافة أو تخمين أي صنف أو منتج أو سعر غير موجود في categories أعلاه.",
+      };
+    }
+
+    return {
+      currency: store.config.currency,
+      totalMatches: candidates.length,
+      filtersApplied: {
+        query: query || null,
+        maxPrice,
+        category: category || null,
+        inStockOnly,
+      },
+      products: clinic
+        ? candidates.slice(0, 12).map((p) => presentClinicService(p, store.config.currency, now))
+        : candidates.slice(0, 12),
+    };
   }
 
   return {

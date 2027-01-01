@@ -14,6 +14,7 @@ import {
   SecretInStoreConfigError,
   isClinicStore,
   isPublicDemoSlug,
+  listFullCatalog,
   listStoreSlugs,
   loadStore,
   searchProducts,
@@ -2185,6 +2186,7 @@ describe("Ashbiz Restaurant Tenant (Jeddah & Al Khobar Bukhari & Uzbek Menu)", (
 
     const toolNames = getToolDeclarationsForStore(ashbaz).map((t) => t.name);
     for (const expected of [
+      "list_full_catalog",
       "capture_order_request",
       "search_products",
       "get_store_policy",
@@ -2247,5 +2249,119 @@ describe("Ashbiz Restaurant Tenant (Jeddah & Al Khobar Bukhari & Uzbek Menu)", (
     });
     assert.equal(confirmRes.ok, true);
     assert.ok(String(confirmRes.customerReply).includes("*119 ريال*"));
+  });
+
+  it("list_full_catalog and broad menu searches return all 30 real Ashbiz items and all 19 Reefi Home items grouped with signature categories first", async () => {
+    const ashbaz = loadStore("ashbaz", { bypassCache: true });
+    const full = listFullCatalog(ashbaz) as {
+      totalCatalogItems: number;
+      returnedItemsCount: number;
+      inStockCount: number;
+      isCompleteCatalog: boolean;
+      categories: Array<{ category: string; count: number; items: Array<Record<string, unknown>> }>;
+      formattedCatalog: string;
+      strictInstruction: string;
+    };
+
+    assert.equal(full.totalCatalogItems, 30);
+    assert.equal(full.returnedItemsCount, 30);
+    assert.equal(full.inStockCount, 30);
+    assert.equal(full.isCompleteCatalog, true);
+    assert.deepEqual(
+      full.categories.map((c) => c.category),
+      [
+        "الأطباق الرئيسية",
+        "المقبلات البخارية",
+        "المفرزنات",
+        "السلطات والطلبات الجانبية",
+        "المشروبات",
+      ]
+    );
+    assert.ok(
+      full.formattedCatalog.indexOf("أشبز دجاج") < full.formattedCatalog.indexOf("مياه معدنية")
+    );
+    assert.ok(
+      full.formattedCatalog.indexOf("أشبز لحم") < full.formattedCatalog.indexOf("لازا")
+    );
+    assert.ok(
+      full.formattedCatalog.indexOf("لغمن شاومن") < full.formattedCatalog.indexOf("سلطة لبن")
+    );
+
+    // Broad search_products queries must NEVER truncate to 6 cheapest items
+    for (const q of ["", "اى هو المنيو", "اعرضلي المنيو كامل ياريت"]) {
+      const res = searchProducts(ashbaz, { query: q }) as {
+        totalMatches: number;
+        products: Product[];
+        formattedCatalog?: string;
+      };
+      assert.equal(res.totalMatches, 30, `query="${q}" totalMatches`);
+      assert.equal(res.products.length, 30, `query="${q}" products length`);
+      assert.equal(res.products[0].code, "ASH-06", `query="${q}" should start with main dish`);
+      assert.equal(res.products[1].code, "ASH-07", `query="${q}" should include lamb dish 2nd`);
+      assert.ok(res.formattedCatalog?.includes("أشبز دجاج — *37 ريال*"));
+      assert.ok(res.formattedCatalog?.includes("لغمن شاومن — *44 ريال*"));
+      assert.ok(res.formattedCatalog?.includes("منتو — *19 ريال*"));
+    }
+
+    // Reefi Home full catalog returns all 19 items grouped across all 7 categories
+    const reefi = loadStore("reefi-home", { bypassCache: true });
+    const reefiFull = listFullCatalog(reefi) as {
+      totalCatalogItems: number;
+      returnedItemsCount: number;
+      inStockCount: number;
+      categories: Array<{ category: string; count: number }>;
+      formattedCatalog: string;
+    };
+    assert.equal(reefiFull.totalCatalogItems, 19);
+    assert.equal(reefiFull.returnedItemsCount, 19);
+    assert.equal(reefiFull.inStockCount, 18);
+    assert.equal(reefiFull.categories.length, 7);
+    assert.ok(reefiFull.formattedCatalog.includes("نفدت الكمية حالياً"));
+    assert.ok(
+      reefiFull.formattedCatalog.indexOf("طاولة فينا البيضاوي بني") <
+        reefiFull.formattedCatalog.indexOf("مرايا بارتي فضي")
+    );
+
+    const reefiSearchAll = searchProducts(reefi, { query: "كل المنتجات" }) as {
+      totalMatches: number;
+      products: Product[];
+    };
+    assert.equal(reefiSearchAll.totalMatches, 19);
+    assert.equal(reefiSearchAll.products.length, 19);
+
+    // Agent prompt enforces zero-hallucination full catalog rules and executes list_full_catalog
+    const prompt = buildSystemPrompt(ashbaz);
+    assert.ok(prompt.includes("list_full_catalog"));
+    assert.ok(prompt.includes("يُمنع منعاً باتاً"));
+
+    let callIdx = 0;
+    const mockClient: GenAIClientLike = {
+      models: {
+        async generateContent() {
+          callIdx += 1;
+          if (callIdx === 1) {
+            return { functionCalls: [{ id: "fc1", name: "list_full_catalog", args: {} }] };
+          }
+          return { text: "تم عرض المنيو كامل (30 صنفاً) ✅" };
+        },
+      },
+    };
+    const agentRes = await runSalesAgent({
+      storeSlug: "ashbaz",
+      sessionId: "test-full-menu",
+      message: "اعرضلي المنيو كامل ياريت",
+      client: mockClient,
+    });
+    assert.equal(agentRes.toolCalls.length, 1);
+    assert.equal(agentRes.toolCalls[0].name, "list_full_catalog");
+    assert.equal(agentRes.toolCalls[0].result.returnedItemsCount, 30);
+
+    // raddak-sales must NOT expose list_full_catalog
+    assert.equal(
+      getToolDeclarationsForStore(loadStore("raddak-sales")).some(
+        (t) => t.name === "list_full_catalog"
+      ),
+      false
+    );
   });
 });

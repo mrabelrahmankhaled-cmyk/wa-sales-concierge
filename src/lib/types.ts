@@ -161,6 +161,11 @@ export interface SearchProductsArgs {
   inStockOnly?: boolean;
 }
 
+export interface ListFullCatalogArgs {
+  category?: string;
+  inStockOnly?: boolean;
+}
+
 export interface GetStorePolicyArgs {
   topic: PolicyTopic | string;
 }

@@ -10,6 +10,7 @@ import {
   buildBusinessSystemPrompt,
   CLOSE_OFF_TOPIC_TOOL_DECLARATION,
   LEAD_TOOL_DECLARATIONS,
+  LIST_FULL_CATALOG_TOOL_DECLARATION,
   ORDER_TOOL_DECLARATIONS,
 } from "./businessAgent";
 import { captureBookingRequest, describeRiyadhToday } from "./clinic";
@@ -32,6 +33,7 @@ import {
   getStorePolicy,
   isClinicStore,
   isOrderStore,
+  listFullCatalog,
   loadStore,
   searchProducts,
 } from "./store";
@@ -421,6 +423,7 @@ export const SALES_TOOL_DECLARATIONS: FunctionDeclaration[] = [
       required: ["code"],
     },
   },
+  LIST_FULL_CATALOG_TOOL_DECLARATION,
   {
     name: "search_products",
     description:
@@ -493,6 +496,7 @@ export const SALES_TOOL_DECLARATIONS: FunctionDeclaration[] = [
  * Clinic vertical tools: services/offers lookup, clinic policy, reception handoff, and booking capture.
  */
 export const CLINIC_TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  LIST_FULL_CATALOG_TOOL_DECLARATION,
   {
     name: "search_products",
     description:
@@ -942,6 +946,7 @@ ${personaLine}
 2. يجب دائماً استدعاء الأداة المناسبة أولاً قبل ذكر أي معلومة (وإذا جمع السؤال بين منتج وسياسة توصيل/شحن/استبدال، استدعِ search_products و get_store_policy معاً):
    - عند السؤال عن كود قطعة محدد (مثل B039 أو 4305): استدعِ get_product_by_code.
    - عند البحث عن قطع حسب النوع أو القصة أو الميزانية: استدعِ search_products.
+   - عند طلب عرض كل المنتجات، الكتالوج كامل، قائمة الأقسام، أو بقية القطع: استدعِ list_full_catalog واعرض جميع القطع الفعلية مرتبة تحت أقسامها بأسعارها الدقيقة من formattedCatalog / categories دون اختصارها في 6 قطع ودون اختلاق أي قطعة خارج الكتالوج (ووضّح للعميل أن بإمكانك إرسال رابط وتفاصيل أي قطعة يختارها مباشرة).
    - عند السؤال عن الشحن، التوصيل لنفس اليوم، التقسيط (تابي / تمارا)، الاستبدال والاسترجاع، أو أوقات الدوام: استدعِ get_store_policy.
    - عند طلب تفصيل خاص غير متاح، تعديل مقاس غير موجود، تفاوض على السعر أو طلب خصم خاص، شكوى، أو طلب غير متوفر في الكتالوج: استدعِ escalate_to_human فوراً.
 3. إذا كانت القطعة المطلوبة غير متوفرة حالياً (inStock: false):
@@ -1062,6 +1067,21 @@ function executeStoreTool(
     case "get_product_by_code":
       return {
         result: getProductByCode(store, { code: String(args.code ?? "") }),
+        isEscalation: false,
+      };
+    case "list_full_catalog":
+      if (isRaddakSalesStore(store.config)) {
+        return { result: { error: `Unknown tool: ${name}` }, isEscalation: false };
+      }
+      return {
+        result: listFullCatalog(
+          store,
+          {
+            category: typeof args.category === "string" ? args.category : undefined,
+            inStockOnly: typeof args.inStockOnly === "boolean" ? args.inStockOnly : undefined,
+          },
+          now
+        ),
         isEscalation: false,
       };
     case "search_products":

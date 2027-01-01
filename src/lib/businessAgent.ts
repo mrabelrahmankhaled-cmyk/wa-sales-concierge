@@ -26,11 +26,30 @@ export const CLOSE_OFF_TOPIC_TOOL_DECLARATION: FunctionDeclaration = {
   },
 };
 
+export const LIST_FULL_CATALOG_TOOL_DECLARATION: FunctionDeclaration = {
+  name: "list_full_catalog",
+  description:
+    "Return the COMPLETE approved menu or product/service catalog from catalog.json grouped by category (main/signature categories first) with exact prices. MUST be called whenever the customer asks 'what is the menu / what do you have?', 'full menu' (المنيو كامل / قائمة الطعام), 'all items/products' (كل الأصناف / كل المنتجات / اعرض الكل), 'remaining items' (بقية المنيو / باقي الأصناف), or asks about the total number of items.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      category: string(
+        "Optional section/category filter to list all items in one section. Omit to list the entire catalog grouped by category."
+      ),
+      inStockOnly: {
+        type: Type.BOOLEAN,
+        description: "Optional: set true to include only available in-stock items.",
+      },
+    },
+  },
+};
+
 const LOOKUP_TOOLS: FunctionDeclaration[] = [
+  LIST_FULL_CATALOG_TOOL_DECLARATION,
   {
     name: "search_products",
     description:
-      "Search the approved list of items/services by Arabic or English words. MUST be called before stating any name, price, size, offer or availability. Call with an empty query to list what is offered.",
+      "Search the approved list of items/services by specific Arabic or English keywords or maximum price. MUST be called before stating any name, price, size, offer or availability. For general 'what is the menu?' or 'show full menu / all items' requests, call list_full_catalog.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -82,7 +101,7 @@ const CAPTURE_ORDER_TOOL: FunctionDeclaration = {
         items: {
           type: Type.OBJECT,
           properties: {
-            name: string("Item name exactly as returned by search_products."),
+            name: string("Item name exactly as returned by list_full_catalog or search_products."),
             quantity: { type: Type.INTEGER, description: "Quantity." },
             size: string("Size, if any."),
             color: string("Colour exactly as the customer said it anywhere in the chat (e.g. 'أسود'), or 'غير محدد' if never mentioned."),
@@ -142,7 +161,7 @@ function captureFlow(type: GeneralBusinessType): string {
   return `مسار الطلب:
 - البيانات المطلوبة: الأصناف والكمية (والمقاس أو اللون أو الملاحظات إن وُجدت)، الاسم، رقم الجوال، والمدينة والحي أو عنوان التوصيل.
 - استخرج كل ما كتبه العميل من رسالته، ثم اسأل عن بيان واحد ناقص فقط بسؤال قصير في كل رسالة. لا تسأل عن شيء ذكره، ولا تسأل عن المقاس إلا إذا كان للصنف مقاسات.
-- تأكد من اسم الصنف عبر search_products ومرّره للأداة كما رجع بالضبط، ومرّر معه كل لون أو ملاحظة ذكرها العميل (في color و notes) حتى لو لم تكن في القائمة، ليؤكدها الفريق.
+- تأكد من اسم الصنف عبر list_full_catalog أو search_products ومرّره للأداة كما رجع بالضبط، ومرّر معه كل لون أو ملاحظة ذكرها العميل (في color و notes) حتى لو لم تكن في القائمة، ليؤكدها الفريق.
 - أول ما تكتمل البيانات استدعِ capture_order_request فوراً. الأداة تعرض للعميل ملخص الطلب؛ لا تكتب الملخص أو الإجمالي بنفسك.
 - إذا وافق العميل على الملخص استدعِ capture_order_request مرة ثانية بنفس القيم المكتوبة في الملخص حرفياً. وإذا طلب تعديلاً فاستدعها بالقيم الجديدة.
 - يُمنع أن تقول إن الطلب تسجّل قبل نجاح الأداة. وبعد تسجيله لا تستدعها مرة ثانية إلا لطلب جديد، وأي تعديل على طلب مسجّل حوّله للفريق.
@@ -165,13 +184,14 @@ export function buildBusinessSystemPrompt(store: LoadedStore, now: Date = new Da
 العملة: ${config.currency}.
 
 الأسلوب:
-- لهجة سعودية بيضاء، ودودة ومختصرة، تناسب شاشة الجوال. سؤال واحد قصير فقط في كل رسالة.
+- لهجة سعودية بيضاء، ودودة ومختصرة، تناسب شاشة الجوال (إلا عند طلب القائمة كاملة أو المنيو كامل فاعرض جميع الأصناف المعتمدة كاملةً مرتبة تحت أقسامها بدون اختصار). سؤال واحد قصير فقط في كل رسالة.
 - استخدم صيغة محايدة ما لم يتضح جنس العميل.
 - تنسيق واتساب فقط: نجمة واحدة للإبراز مثل *50 ريال*. يُمنع **نص** والعناوين # والجداول.${config.personaInstructions ? `\n- ${config.personaInstructions}` : ""}
 
-الدقة:
-- يُمنع اختلاق أي صنف أو خدمة أو سعر أو مقاس أو عرض أو سياسة. استدعِ search_products أو get_store_policy أولاً والتزم بنتيجتها.
-- إذا كان المطلوب غير موجود ضمن ${offers} فقل ذلك بصراحة واقترح القريب منه إن وُجد، أو اعرض التحويل للفريق.
+الدقة (قواعد صارمة لمنع الهلوسة — إلزامية 100%):
+- يُمنع منعاً باتاً وتحت أي ظرف اختلاق أو تخمين أو ذكر أي صنف أو طبق أو مشروب أو منتج أو خدمة أو سعر أو مقاس أو عرض أو سياسة لم ترجع حرفياً من أداة list_full_catalog أو search_products أو get_store_policy في هذه المحادثة. يُمنع استخدام معلوماتك العامة لإكمال القائمة أو تسمية أصناف شائعة غير موجودة في نتائج الأداة.
+- عند السؤال العام عما لديكم (مثل "وش عندكم؟" أو "إيه هو المنيو؟") أو طلب القائمة كاملة ("المنيو كامل"، "قائمة الطعام"، "كل الأصناف"، "كل المنتجات"، "اعرض الكل"، "بقية المنيو"، أو السؤال عن عدد الأصناف الكلي): استدعِ list_full_catalog فوراً. إذا طلب العميل القائمة كاملة أو بقية الأصناف اعرض *جميع* الأصناف الواردة في formattedCatalog و categories مرتبة تحت أقسامها بأسعارها الدقيقة كاملةً بدون حذف أو اختصار لـ 6 أصناف وبدون إضافة أي صنف من خارجها. وحتى عند تقديم لمحة أولية مختصرة لا تذكر إلا أقساماً وأصنافاً حقيقية رجعت من الأداة مع ذكر إجمالي عدد الأصناف المتاحة وعرض إرسال القائمة كاملة.
+- إذا كان المطلوب غير موجود ضمن ${offers} بعد البحث بالأداة فقل ذلك بصراحة واقترح القريب منه من نتائج الأداة فقط إن وُجد، أو اعرض التحويل للفريق.
 - إذا كان priceType = "from" فاذكر السعر بصيغة "يبدأ من". واذكر فقط العروض الموجودة في offerNote.
 - لا تمنح أي خصم؛ حوّل طلبات الخصم والشكاوى للفريق عبر escalate_to_human. ${contact}
 
